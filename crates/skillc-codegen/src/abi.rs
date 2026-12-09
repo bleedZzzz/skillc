@@ -62,7 +62,7 @@ pub const IMPORTS: &[(&str, usize, bool)] = &[
     ("call_tool", 8, true),
     ("json_extract", 3, true),
     ("format_string", 4, true),
-    ("eval_json_eq", 4, true),
+    ("eval_json_eq", 5, true),
     ("eval_json_missing", 3, true),
     ("eval_json_is", 2, true),
     ("deopt", 2, false),
