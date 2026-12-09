@@ -9,6 +9,11 @@
 //!   [`RuntimeError::FuelExhausted`], never an opaque trap.
 //! - **Linear memory cap**: enforced with `StoreLimitsBuilder` (4 MiB
 //!   default).
+//! - **Host handle budget**: every host call that produces a value charges
+//!   its estimated JSON size against a configurable byte budget (64 MiB
+//!   default) and handle-count cap; exceeding either fails cleanly with
+//!   [`RuntimeError::HandleBudgetExceeded`], so guest-visible memory caps
+//!   cannot be bypassed through host-side retention.
 //! - **Zero ambient authority**: no WASI, no filesystem, no sockets. The
 //!   module can only reach the outside world through the nine `"env"` host
 //!   functions of `skillc_codegen::abi`, all backed here by a per-execution
@@ -24,7 +29,10 @@
 //! memory layout) is taken verbatim from `skillc_codegen::abi`, the single
 //! source of truth.
 
+#![forbid(unsafe_code)]
+
 use skillc_codegen::abi;
+use skillc_ir::json_get;
 use std::collections::HashSet;
 use wasmtime::{Caller, Config, Engine, Extern, Linker, Memory, Module, Store, StoreLimits,
                StoreLimitsBuilder, Trap};
@@ -34,6 +42,13 @@ pub const DEFAULT_FUEL_BUDGET: u64 = 1_000_000;
 
 /// Default linear-memory cap for a guest instance.
 pub const DEFAULT_MAX_MEMORY_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Default per-execution budget on the total estimated JSON size of the
+/// host-side value handle table.
+pub const DEFAULT_MAX_HANDLE_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Default per-execution cap on the number of retained value handles.
+pub const DEFAULT_MAX_HANDLES: usize = 1_000_000;
 
 /// Why a tool invocation failed, as reported by the [`ToolExecutor`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,6 +100,8 @@ pub enum RuntimeError {
     /// Module compilation, instantiation, the host ABI, or guest memory
     /// access failed; the string is the detail.
     Sandbox(String),
+    /// The execution exceeded its host-side handle budget (count or bytes).
+    HandleBudgetExceeded,
 }
 
 impl std::fmt::Display for RuntimeError {
@@ -94,6 +111,7 @@ impl std::fmt::Display for RuntimeError {
             Self::ToolBlocked { server, tool } => write!(f, "tool not allowed: {server}/{tool}"),
             Self::ToolFailed(error) => write!(f, "{error}"),
             Self::Sandbox(detail) => write!(f, "sandbox violation: {detail}"),
+            Self::HandleBudgetExceeded => write!(f, "handle budget exceeded"),
         }
     }
 }
@@ -116,14 +134,17 @@ impl std::fmt::Display for BlockedTool {
 
 impl std::error::Error for BlockedTool {}
 
-/// Raw handle to the caller-supplied executor. `wasmtime` requires store
-/// data to be `'static`, so the `execute`-scoped `&mut dyn ToolExecutor` is
-/// smuggled as a raw pointer. SAFETY: it is dereferenced only inside host
-/// functions while `run.call` holds the store mutably — strictly within the
-/// executor's borrow in `execute`, on the calling thread.
-struct ExecutorPtr(*mut dyn ToolExecutor);
+/// Error payload signalling that the host-side handle budget was exceeded.
+#[derive(Debug)]
+struct HandleBudget;
 
-unsafe impl Send for ExecutorPtr {}
+impl std::fmt::Display for HandleBudget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "handle budget exceeded")
+    }
+}
+
+impl std::error::Error for HandleBudget {}
 
 struct ToolFailure(ToolError);
 
@@ -158,26 +179,42 @@ pub struct SkillRuntime {
     engine: Engine,
     fuel_budget: u64,
     max_memory_bytes: u64,
+    max_handle_bytes: u64,
+    max_handles: usize,
     /// `None` = every tool allowed; `Some(set)` = allowlist.
     allowed: Option<HashSet<(String, String)>>,
 }
 
 /// Per-execution host state behind the `"env"` imports.
-struct HostState {
+struct HostState<E> {
     params: Vec<serde_json::Value>,
     /// Handle table: every SSA value the guest owns is an index into here.
     handles: Vec<serde_json::Value>,
+    /// Running estimated byte size of `handles`; capped by `max_handle_bytes`.
+    handle_bytes: u64,
+    max_handle_bytes: u64,
+    max_handles: usize,
     returned: Option<serde_json::Value>,
     deopt: Option<String>,
-    executor: ExecutorPtr,
+    executor: E,
     allowed: Option<HashSet<(String, String)>>,
     limits: StoreLimits,
 }
 
-impl HostState {
-    fn push_handle(&mut self, value: serde_json::Value) -> i32 {
+impl<E> HostState<E> {
+    /// Retain a produced value behind a new handle, charging its estimated
+    /// JSON size against the host-side budget. Fails cleanly once the budget
+    /// is exhausted instead of growing without bound.
+    fn push_handle(&mut self, value: serde_json::Value) -> Result<i32, wasmtime::Error> {
+        if self.handles.len() >= self.max_handles {
+            return Err(wasmtime::Error::new(HandleBudget));
+        }
+        self.handle_bytes = self.handle_bytes.saturating_add(json_size(&value));
+        if self.handle_bytes > self.max_handle_bytes {
+            return Err(wasmtime::Error::new(HandleBudget));
+        }
         self.handles.push(value);
-        (self.handles.len() - 1) as i32
+        Ok((self.handles.len() - 1) as i32)
     }
 
     fn handle(&self, id: i32) -> Result<&serde_json::Value, wasmtime::Error> {
@@ -204,6 +241,8 @@ impl SkillRuntime {
             engine,
             fuel_budget: DEFAULT_FUEL_BUDGET,
             max_memory_bytes: DEFAULT_MAX_MEMORY_BYTES,
+            max_handle_bytes: DEFAULT_MAX_HANDLE_BYTES,
+            max_handles: DEFAULT_MAX_HANDLES,
             allowed: None,
         })
     }
@@ -217,6 +256,19 @@ impl SkillRuntime {
     /// Set the guest linear-memory cap in bytes.
     pub fn with_max_memory(mut self, max_memory_bytes: u64) -> Self {
         self.max_memory_bytes = max_memory_bytes;
+        self
+    }
+
+    /// Set the per-execution budget on the host-side handle table's total
+    /// estimated JSON size in bytes.
+    pub fn with_max_handle_bytes(mut self, max_handle_bytes: u64) -> Self {
+        self.max_handle_bytes = max_handle_bytes;
+        self
+    }
+
+    /// Set the per-execution cap on the number of retained value handles.
+    pub fn with_max_handles(mut self, max_handles: usize) -> Self {
+        self.max_handles = max_handles;
         self
     }
 
@@ -243,101 +295,88 @@ impl SkillRuntime {
 
     /// Execute a compiled skill with the given input parameters.
     ///
-    /// # Errors
+    /// The executor is owned for the duration of the run and handed back in
+    /// the second tuple element on every path — completion, deopt, or error —
+    /// so callers can inspect or reuse it.
     ///
+    /// The outcome is [`ExecutionOutcome::Completed`] or
+    /// [`ExecutionOutcome::Deopted`], or one of the errors:
     /// [`RuntimeError::FuelExhausted`] on an empty fuel budget,
     /// [`RuntimeError::ToolBlocked`] for allowlist violations (raised before
     /// the executor is touched), [`RuntimeError::ToolFailed`] when the
     /// executor itself errors, and [`RuntimeError::Sandbox`] for anything
     /// that breaks the host ABI or escapes guest memory bounds.
-    pub fn execute(
+    pub fn execute<E: ToolExecutor + 'static>(
         &self,
         skill: &CompiledSkill,
         params: &[serde_json::Value],
-        executor: &mut dyn ToolExecutor,
-    ) -> Result<ExecutionOutcome, RuntimeError> {
-        println!("[probe-enter] execute called, fuel_budget={}", self.fuel_budget);
+        executor: E,
+    ) -> (Result<ExecutionOutcome, RuntimeError>, E) {
         let mut linker = Linker::new(&skill.engine);
-        link_host_functions(&mut linker).map_err(|error| RuntimeError::Sandbox(error.to_string()))?;
-        println!("[probe-1] linked");
+        if let Err(error) = link_host_functions(&mut linker) {
+            return (Err(RuntimeError::Sandbox(error.to_string())), executor);
+        }
 
         let state = HostState {
             params: params.to_vec(),
             handles: Vec::new(),
+            handle_bytes: 0,
+            max_handle_bytes: self.max_handle_bytes,
+            max_handles: self.max_handles,
             returned: None,
             deopt: None,
-            executor: ExecutorPtr(unsafe {
-                std::mem::transmute::<&mut dyn ToolExecutor, *mut (dyn ToolExecutor + 'static)>(
-                    executor,
-                )
-            }),
+            executor,
             allowed: self.allowed.clone(),
             limits: StoreLimitsBuilder::new().memory_size(self.max_memory_bytes as usize).build(),
         };
         let mut store = Store::new(&skill.engine, state);
         store.limiter(|state| &mut state.limits);
-        println!("[probe-2] store ready");
 
         // Fuel must be loaded before instantiation: active data segments are
         // initialized by metered host code, so a zero-fuel store traps inside
         // `instantiate` regardless of the configured budget.
-        store
-            .set_fuel(self.fuel_budget)
-            .map_err(|error| RuntimeError::Sandbox(error.to_string()))?;
-        println!("[probe-3] fuel set before instantiate");
-        let instance = linker
-            .instantiate(&mut store, &skill.module)
-            .map_err(map_error)?;
-        println!("[probe-4] instantiated");
-        let run = instance
-            .get_typed_func::<(), i32>(&mut store, abi::ENTRY_EXPORT)
-            .map_err(|error| RuntimeError::Sandbox(error.to_string()))?;
-        println!("[probe-5] got run func");
-        let fuel_before = store.get_fuel().ok();
-        println!("[probe-pre] fuel={fuel_before:?}");
-        let call = run.call(&mut store, ());
-        println!("[probe-post] call={call:?}");
-        if let Err(error) = &call {
-            println!(
-                "[probe] fuel after={:?} err={error:?} trap={:?} root={:?}",
-                store.get_fuel().ok(),
-                error.downcast_ref::<Trap>(),
-                error.root_cause()
-            );
+        if let Err(error) = store.set_fuel(self.fuel_budget) {
+            return (Err(RuntimeError::Sandbox(error.to_string())), store.into_data().executor);
         }
+        let instance = match linker.instantiate(&mut store, &skill.module) {
+            Ok(instance) => instance,
+            Err(error) => return (Err(map_error(error)), store.into_data().executor),
+        };
+        let run = match instance.get_typed_func::<(), i32>(&mut store, abi::ENTRY_EXPORT) {
+            Ok(run) => run,
+            Err(error) => {
+                return (Err(RuntimeError::Sandbox(error.to_string())), store.into_data().executor);
+            }
+        };
+        let call = run.call(&mut store, ());
 
         // A deopt aborts the guest via a deliberate host error; it takes
         // precedence over any trap and is reported as a clean outcome.
         if let Some(detail) = store.data_mut().deopt.take() {
-            return Ok(ExecutionOutcome::Deopted { detail });
+            return (Ok(ExecutionOutcome::Deopted { detail }), store.into_data().executor);
         }
-        match call {
-            Ok(result) if result == 0 => {
-                let result = store
-                    .data_mut()
-                    .returned
-                    .take()
-                    .ok_or_else(|| RuntimeError::Sandbox("guest returned without set_return".into()))?;
-                Ok(ExecutionOutcome::Completed { result })
-            }
+        let outcome = match call {
+            Ok(0) => match store.data_mut().returned.take() {
+                Some(result) => Ok(ExecutionOutcome::Completed { result }),
+                None => Err(RuntimeError::Sandbox("guest returned without set_return".into())),
+            },
             Ok(other) => Err(RuntimeError::Sandbox(format!("run returned {other}"))),
             Err(error) => Err(map_error(error)),
-        }
+        };
+        (outcome, store.into_data().executor)
     }
 }
 
 /// Map a wasmtime failure back to a structured [`RuntimeError`].
 fn map_error(error: wasmtime::Error) -> RuntimeError {
-    println!(
-        "[probe-maperror] err={error:?} trap={:?} root={:?}",
-        error.downcast_ref::<Trap>(),
-        error.root_cause()
-    );
     if let Some(blocked) = error.downcast_ref::<BlockedTool>() {
         return RuntimeError::ToolBlocked {
             server: blocked.server.clone(),
             tool: blocked.tool.clone(),
         };
+    }
+    if error.downcast_ref::<HandleBudget>().is_some() {
+        return RuntimeError::HandleBudgetExceeded;
     }
     if let Some(failure) = error.downcast_ref::<ToolFailure>() {
         return RuntimeError::ToolFailed(failure.0.clone());
@@ -349,8 +388,10 @@ fn map_error(error: wasmtime::Error) -> RuntimeError {
 }
 
 /// Register all nine `"env"` host functions on a linker.
-fn link_host_functions(linker: &mut Linker<HostState>) -> Result<(), wasmtime::Error> {
-    linker.func_wrap(abi::HOST_MODULE, "get_param", |mut caller: Caller<'_, HostState>, index: i32| -> Result<i32, wasmtime::Error> {
+fn link_host_functions<E: ToolExecutor + 'static>(
+    linker: &mut Linker<HostState<E>>,
+) -> Result<(), wasmtime::Error> {
+    linker.func_wrap(abi::HOST_MODULE, "get_param", |mut caller: Caller<'_, HostState<E>>, index: i32| -> Result<i32, wasmtime::Error> {
         if index < 0 {
             return Err(wasmtime::Error::msg("negative param index"));
         }
@@ -360,10 +401,10 @@ fn link_host_functions(linker: &mut Linker<HostState>) -> Result<(), wasmtime::E
             .get(index as u32 as usize)
             .cloned()
             .ok_or_else(|| wasmtime::Error::msg(format!("param index {index} out of range")))?;
-        Ok(caller.data_mut().push_handle(value))
+        caller.data_mut().push_handle(value)
     })?;
 
-    linker.func_wrap(abi::HOST_MODULE, "call_tool", |mut caller: Caller<'_, HostState>,
+    linker.func_wrap(abi::HOST_MODULE, "call_tool", |mut caller: Caller<'_, HostState<E>>,
         server_ptr: i32, server_len: i32, tool_ptr: i32, tool_len: i32,
         args_ptr: i32, args_len: i32, handles_ptr: i32, handle_count: i32|
         -> Result<i32, wasmtime::Error> {
@@ -376,27 +417,29 @@ fn link_host_functions(linker: &mut Linker<HostState>) -> Result<(), wasmtime::E
             .iter()
             .map(|&id| caller.data().handle(id).cloned())
             .collect::<Result<Vec<_>, _>>()?;
-        let args = substitute_refs(template, &resolved)?;
+        let args = decode_template(template, &resolved)?;
         // Capability check strictly before the executor is invoked.
         if let Some(allowed) = caller.data().allowed.as_ref() {
             if !allowed.contains(&(server.clone(), tool.clone())) {
                 return Err(wasmtime::Error::new(BlockedTool { server, tool }));
             }
         }
-        let output = unsafe { &mut *caller.data().executor.0 }
+        let output = caller
+            .data_mut()
+            .executor
             .call_tool(&server, &tool, args)
             .map_err(|error| wasmtime::Error::new(ToolFailure(error)))?;
-        Ok(caller.data_mut().push_handle(output))
+        caller.data_mut().push_handle(output)
     })?;
 
-    linker.func_wrap(abi::HOST_MODULE, "json_extract", |mut caller: Caller<'_, HostState>, source: i32, path_ptr: i32, path_len: i32| -> Result<i32, wasmtime::Error> {
+    linker.func_wrap(abi::HOST_MODULE, "json_extract", |mut caller: Caller<'_, HostState<E>>, source: i32, path_ptr: i32, path_len: i32| -> Result<i32, wasmtime::Error> {
         let path = read_string(&mut caller, path_ptr, path_len)?;
         let value = json_get(caller.data().handle(source)?, &path).cloned()
             .unwrap_or(serde_json::Value::Null);
-        Ok(caller.data_mut().push_handle(value))
+        caller.data_mut().push_handle(value)
     })?;
 
-    linker.func_wrap(abi::HOST_MODULE, "format_string", |mut caller: Caller<'_, HostState>,
+    linker.func_wrap(abi::HOST_MODULE, "format_string", |mut caller: Caller<'_, HostState<E>>,
         template_ptr: i32, template_len: i32, handles_ptr: i32, handle_count: i32|
         -> Result<i32, wasmtime::Error> {
         let template = read_string(&mut caller, template_ptr, template_len)?;
@@ -406,10 +449,10 @@ fn link_host_functions(linker: &mut Linker<HostState>) -> Result<(), wasmtime::E
             .map(|&id| caller.data().handle(id).cloned())
             .collect::<Result<Vec<_>, _>>()?;
         let rendered = render_template(&template, &resolved)?;
-        Ok(caller.data_mut().push_handle(serde_json::Value::String(rendered)))
+        caller.data_mut().push_handle(serde_json::Value::String(rendered))
     })?;
 
-    linker.func_wrap(abi::HOST_MODULE, "eval_json_eq", |mut caller: Caller<'_, HostState>,
+    linker.func_wrap(abi::HOST_MODULE, "eval_json_eq", |mut caller: Caller<'_, HostState<E>>,
         source: i32, path_ptr: i32, path_len: i32, expected_ptr: i32, expected_len: i32|
         -> Result<i32, wasmtime::Error> {
         let path = read_string(&mut caller, path_ptr, path_len)?;
@@ -419,25 +462,25 @@ fn link_host_functions(linker: &mut Linker<HostState>) -> Result<(), wasmtime::E
         Ok(i32::from(hit))
     })?;
 
-    linker.func_wrap(abi::HOST_MODULE, "eval_json_missing", |mut caller: Caller<'_, HostState>,
+    linker.func_wrap(abi::HOST_MODULE, "eval_json_missing", |mut caller: Caller<'_, HostState<E>>,
         source: i32, path_ptr: i32, path_len: i32| -> Result<i32, wasmtime::Error> {
         let path = read_string(&mut caller, path_ptr, path_len)?;
         let missing = json_get(caller.data().handle(source)?, &path).is_none();
         Ok(i32::from(missing))
     })?;
 
-    linker.func_wrap(abi::HOST_MODULE, "eval_json_is", |caller: Caller<'_, HostState>, source: i32, schema: i32| -> Result<i32, wasmtime::Error> {
+    linker.func_wrap(abi::HOST_MODULE, "eval_json_is", |caller: Caller<'_, HostState<E>>, source: i32, schema: i32| -> Result<i32, wasmtime::Error> {
         Ok(i32::from(json_type_code(caller.data().handle(source)?) == schema))
     })?;
 
-    linker.func_wrap(abi::HOST_MODULE, "deopt", |mut caller: Caller<'_, HostState>,
+    linker.func_wrap(abi::HOST_MODULE, "deopt", |mut caller: Caller<'_, HostState<E>>,
         reason_ptr: i32, reason_len: i32| -> Result<(), wasmtime::Error> {
         caller.data_mut().deopt = Some(read_string(&mut caller, reason_ptr, reason_len)?);
         // Abort the guest; `execute` reports the stored reason cleanly.
         Err(wasmtime::Error::msg("deopt"))
     })?;
 
-    linker.func_wrap(abi::HOST_MODULE, "set_return", |mut caller: Caller<'_, HostState>, handle: i32| -> Result<(), wasmtime::Error> {
+    linker.func_wrap(abi::HOST_MODULE, "set_return", |mut caller: Caller<'_, HostState<E>>, handle: i32| -> Result<(), wasmtime::Error> {
         caller.data_mut().returned = Some(caller.data().handle(handle)?.clone());
         Ok(())
     })?;
@@ -445,8 +488,29 @@ fn link_host_functions(linker: &mut Linker<HostState>) -> Result<(), wasmtime::E
     Ok(())
 }
 
+/// Estimated encoded size of a JSON value in bytes, used to charge the
+/// host-side handle budget.
+/// shortcut: the estimate ignores JSON escaping (up to ~6x for exotic control
+/// characters) — it is a heuristic backstop against runaway retention, not an
+/// exact meter; upgrade to `serde_json::to_vec(...).len()` if precision matters.
+fn json_size(value: &serde_json::Value) -> u64 {
+    match value {
+        serde_json::Value::Null => 4,
+        serde_json::Value::Bool(_) => 5,
+        serde_json::Value::Number(number) => number.to_string().len() as u64,
+        serde_json::Value::String(string) => string.len() as u64 + 2,
+        serde_json::Value::Array(items) => {
+            items.iter().map(json_size).sum::<u64>() + 2 + items.len() as u64
+        }
+        serde_json::Value::Object(map) => {
+            map.iter().map(|(key, value)| key.len() as u64 + json_size(value) + 4).sum::<u64>()
+                + 2
+        }
+    }
+}
+
 /// The guest's exported linear memory, fetched through the `Caller`.
-fn guest_memory(caller: &mut Caller<'_, HostState>) -> Result<Memory, wasmtime::Error> {
+fn guest_memory<E>(caller: &mut Caller<'_, HostState<E>>) -> Result<Memory, wasmtime::Error> {
     match caller.get_export(abi::MEMORY_EXPORT) {
         Some(Extern::Memory(memory)) => Ok(memory),
         _ => Err(wasmtime::Error::msg("module does not export `memory`")),
@@ -454,8 +518,8 @@ fn guest_memory(caller: &mut Caller<'_, HostState>) -> Result<Memory, wasmtime::
 }
 
 /// Bounds-checked read of `len` bytes at `ptr` in guest linear memory.
-fn read_bytes(
-    caller: &mut Caller<'_, HostState>,
+fn read_bytes<E>(
+    caller: &mut Caller<'_, HostState<E>>,
     ptr: i32,
     len: i32,
 ) -> Result<Vec<u8>, wasmtime::Error> {
@@ -473,8 +537,8 @@ fn read_bytes(
 }
 
 /// Bounds-checked read of a UTF-8 static blob.
-fn read_string(
-    caller: &mut Caller<'_, HostState>,
+fn read_string<E>(
+    caller: &mut Caller<'_, HostState<E>>,
     ptr: i32,
     len: i32,
 ) -> Result<String, wasmtime::Error> {
@@ -484,8 +548,8 @@ fn read_string(
 
 /// Bounds-checked read of `handle_count` little-endian `i32` handles from the
 /// guest's scratch region.
-fn read_handles(
-    caller: &mut Caller<'_, HostState>,
+fn read_handles<E>(
+    caller: &mut Caller<'_, HostState<E>>,
     ptr: i32,
     count: i32,
 ) -> Result<Vec<i32>, wasmtime::Error> {
@@ -501,40 +565,72 @@ fn read_handles(
         .collect())
 }
 
-/// Replace every `{"$ref": k}` placeholder in a tool-args template with the
-/// value at slot `k` (bounds-checked); other content passes through.
-fn substitute_refs(
-    template: serde_json::Value,
+/// Decode a tagged template node (see `skillc_codegen::abi` for the wire
+/// encoding), replacing every `{"r": k}` reference slot with the value at
+/// `values[k]` (bounds-checked); literal data — including payloads that use a
+/// `"$ref"` key — passes through verbatim.
+fn decode_template(
+    node: serde_json::Value,
     values: &[serde_json::Value],
 ) -> Result<serde_json::Value, wasmtime::Error> {
-    match template {
-        serde_json::Value::Object(ref map)
-            if map.len() == 1 && map.contains_key("$ref") =>
-        {
-            let slot = map["$ref"]
+    let map = node
+        .as_object()
+        .ok_or_else(|| wasmtime::Error::msg("template node is not an object"))?;
+    if map.len() != 1 {
+        return Err(wasmtime::Error::msg(
+            "template node must have exactly one tag key",
+        ));
+    }
+    let (tag, payload) = map.iter().next().ok_or_else(|| {
+        wasmtime::Error::msg("empty template node")
+    })?;
+    match tag.as_str() {
+        "l" => Ok(payload.clone()),
+        "r" => {
+            let slot = payload
                 .as_u64()
-                .ok_or_else(|| wasmtime::Error::msg("malformed $ref placeholder"))?;
+                .ok_or_else(|| wasmtime::Error::msg("malformed template reference slot"))?;
             let index = usize::try_from(slot)
-                .map_err(|_| wasmtime::Error::msg("malformed $ref placeholder"))?;
+                .map_err(|_| wasmtime::Error::msg("malformed template reference slot"))?;
             values.get(index).cloned().ok_or_else(|| {
-                wasmtime::Error::msg(format!("$ref slot {index} out of range"))
+                wasmtime::Error::msg(format!("template slot {index} out of range"))
             })
         }
-        serde_json::Value::Array(items) => {
-            let resolved = items
-                .into_iter()
-                .map(|item| substitute_refs(item, values))
+        "a" => {
+            let items = payload.as_array().ok_or_else(|| {
+                wasmtime::Error::msg("template array payload must be an array")
+            })?;
+            let decoded = items
+                .iter()
+                .cloned()
+                .map(|item| decode_template(item, values))
                 .collect::<Result<Vec<_>, _>>()?;
-            Ok(serde_json::Value::Array(resolved))
+            Ok(serde_json::Value::Array(decoded))
         }
-        serde_json::Value::Object(map) => {
-            let resolved = map
-                .into_iter()
-                .map(|(key, value)| substitute_refs(value, values).map(|value| (key, value)))
-                .collect::<Result<serde_json::Map<String, _>, _>>()?;
-            Ok(serde_json::Value::Object(resolved))
+        "o" => {
+            let pairs = payload.as_array().ok_or_else(|| {
+                wasmtime::Error::msg("template object payload must be an array of pairs")
+            })?;
+            let mut object = serde_json::Map::new();
+            for pair in pairs {
+                let pair = pair.as_array().ok_or_else(|| {
+                    wasmtime::Error::msg("template object entry must be a [key, node] pair")
+                })?;
+                if pair.len() != 2 {
+                    return Err(wasmtime::Error::msg(
+                        "template object entry must be a [key, node] pair",
+                    ));
+                }
+                let key = pair[0]
+                    .as_str()
+                    .ok_or_else(|| wasmtime::Error::msg("template object key must be a string"))?;
+                object.insert(key.to_string(), decode_template(pair[1].clone(), values)?);
+            }
+            Ok(serde_json::Value::Object(object))
         }
-        scalar => Ok(scalar),
+        other => Err(wasmtime::Error::msg(format!(
+            "unknown template tag {other}"
+        ))),
     }
 }
 
@@ -567,31 +663,7 @@ fn render_template(template: &str, handles: &[serde_json::Value]) -> Result<Stri
     Ok(out)
 }
 
-/// Resolve a lifted `$`-path (e.g. `$.a.b[0]`) inside a JSON value; identical
-/// semantics to the miner's path resolution.
-fn json_get<'a>(
-    value: &'a serde_json::Value,
-    path: &str,
-) -> Option<&'a serde_json::Value> {
-    let mut rest = path.strip_prefix('$')?;
-    let mut current = value;
-    while !rest.is_empty() {
-        if let Some(after) = rest.strip_prefix('[') {
-            let end = after.find(']')?;
-            let index: usize = after[..end].parse().ok()?;
-            current = current.get(index)?;
-            rest = &after[end + 1..];
-        } else {
-            let after = rest.strip_prefix('.')?;
-            let end = after.find(['.', '[']).unwrap_or(after.len());
-            current = current.get(&after[..end])?;
-            rest = &after[end..];
-        }
-    }
-    Some(current)
-}
-
-/// Wire code of a value's JSON type, mirroring `abi::schema_code` without
+/// The wire code of a value's JSON type, mirroring `abi::schema_code` without
 /// depending on the IR type.
 fn json_type_code(value: &serde_json::Value) -> i32 {
     match value {

@@ -18,7 +18,9 @@
 
 use crate::lift::{LiftedTrace, Source, SymbolicValue};
 use crate::MinerError;
-use skillc_ir::{Block, DeoptReason, Function, IrOp, JsonType, Predicate, ValueId, ValueTemplate};
+use skillc_ir::{
+    json_get, Block, DeoptReason, Function, IrOp, JsonType, Predicate, ValueId, ValueTemplate,
+};
 use std::collections::{BTreeMap, HashMap};
 
 /// What [`synthesize`] produced for a promoted cluster.
@@ -281,29 +283,6 @@ fn json_schema(value: &serde_json::Value) -> JsonType {
         serde_json::Value::Array(_) => JsonType::Array,
         serde_json::Value::Object(_) => JsonType::Object,
     }
-}
-
-/// Resolve a lifted `$`-path (e.g. `$.a.b[0]`) inside a JSON value.
-fn json_get<'a>(
-    value: &'a serde_json::Value,
-    path: &str,
-) -> Option<&'a serde_json::Value> {
-    let mut rest = path.strip_prefix('$')?;
-    let mut current = value;
-    while !rest.is_empty() {
-        if let Some(after) = rest.strip_prefix('[') {
-            let end = after.find(']')?;
-            let index: usize = after[..end].parse().ok()?;
-            current = current.get(index)?;
-            rest = &after[end + 1..];
-        } else {
-            let after = rest.strip_prefix('.')?;
-            let end = after.find(['.', '[']).unwrap_or(after.len());
-            current = current.get(&after[..end])?;
-            rest = &after[end..];
-        }
-    }
-    Some(current)
 }
 
 #[cfg(test)]

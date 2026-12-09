@@ -30,7 +30,7 @@
 //! | import | signature | contract |
 //! |---|---|---|
 //! | `get_param` | `(index) -> handle` | JSON value of the skill input at `index`. |
-//! | `call_tool` | `(server_ptr, server_len, tool_ptr, tool_len, args_ptr, args_len, handles_ptr, handle_count) -> handle` | Invoke the upstream MCP tool. `args` is a JSON template in which every `{"$ref": k}` placeholder is replaced by the value behind handle `handles[k]` (`handles` = `handle_count` consecutive `i32`s at `handles_ptr`). Returns the response handle. |
+//! | `call_tool` | `(server_ptr, server_len, tool_ptr, tool_len, args_ptr, args_len, handles_ptr, handle_count) -> handle` | Invoke the upstream MCP tool. `args` is a **tagged template** document in which every node is an object with exactly one key: `{"l": <any JSON>}` (literal data, passed through verbatim — including payloads that use a `"$ref"` key), `{"r": <slot>}` (replaced by the value behind handle `handles[slot]`), `{"a": [node, ...]}` (array), or `{"o": [[key, node], ...]}` (object). Because every node is tagged, literal data can never be mistaken for a reference. `handles` = `handle_count` consecutive `i32`s at `handles_ptr`. Returns the response handle. |
 //! | `json_extract` | `(source, path_ptr, path_len) -> handle` | JSONPath extraction from the value behind `source`. |
 //! | `format_string` | `(template_ptr, template_len, handles_ptr, handle_count) -> handle` | Substitute every `{k}` slot in the template with the JSON encoding of `handles[k]`. |
 //! | `eval_json_eq` | `(source, path_ptr, path_len, expected_ptr, expected_len) -> bool` | `1` iff the value at `path` equals the expected JSON literal. |

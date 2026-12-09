@@ -1,9 +1,8 @@
 //! Synthesis scenario tests: multi-step chains, divergent traces, and
 //! ambiguous-value guards.
 
-use super::json_get;
 use crate::*;
-use skillc_ir::{validate, DeoptReason, IrOp, JsonType, Predicate, ValueId, ValueTemplate};
+use skillc_ir::{json_get, validate, DeoptReason, IrOp, JsonType, Predicate, ValueId, ValueTemplate};
 use serde_json::json;
 use std::collections::BTreeMap;
 
@@ -294,6 +293,7 @@ fn ambiguous_values_are_never_linked() {
 
 #[test]
 fn json_get_resolves_lifted_paths() {
+    // The shared resolver lives in skillc-ir; miner and runtime must agree.
     let value = json!({ "a": { "b": [10, 20] }, "c": 7 });
     assert_eq!(json_get(&value, "$.a.b[1]"), Some(&json!(20)));
     assert_eq!(json_get(&value, "$.c"), Some(&json!(7)));

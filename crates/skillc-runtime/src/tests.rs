@@ -88,15 +88,15 @@ fn miner_codegen_runtime_chain_executes_run_4_inputs() {
     // Run 4: inputs never seen during mining.
     let params =
         vec![json!("Fix login D"), json!("dave@acme.com"), json!("issue 404 filed")];
-    let mut executor = Scripted::new(vec![
+    let executor = Scripted::new(vec![
         json!({ "issue_id": 404, "url": "https://git.example/x/404" }),
         json!({ "row": 9004 }),
         json!({ "ok": true, "ts": "ts-4" }),
     ]);
-    let outcome = runtime.execute(&skill, &params, &mut executor).unwrap();
+    let (outcome, executor) = runtime.execute(&skill, &params, executor);
 
     assert_eq!(
-        outcome,
+        outcome.unwrap(),
         ExecutionOutcome::Completed { result: json!({ "ok": true, "ts": "ts-4" }) }
     );
     assert_eq!(executor.calls.len(), 3);
@@ -136,15 +136,15 @@ fn schema_drift_deopts_before_downstream_tools() {
     let params = vec![json!("Fix login E"), json!("erin@acme.com"), json!("issue 405 filed")];
 
     // The GitHub output drifted: issue_id came back a string, not a number.
-    let mut executor = Scripted::new(vec![
+    let executor = Scripted::new(vec![
         json!({ "issue_id": "405", "url": "https://git.example/x/405" }),
         json!({ "row": 9005 }),
         json!({ "ok": true, "ts": "ts-5" }),
     ]);
-    let outcome = runtime.execute(&skill, &params, &mut executor).unwrap();
+    let (outcome, executor) = runtime.execute(&skill, &params, executor);
 
     assert_eq!(
-        outcome,
+        outcome.unwrap(),
         ExecutionOutcome::Deopted {
             detail: "step 0 output at $.issue_id is no longer Number".into(),
         }
@@ -203,14 +203,14 @@ fn multi_block_branching_and_early_return() {
     let runtime = SkillRuntime::new().unwrap();
     let skill = runtime.compile(&wasm).unwrap();
 
-    let mut fast = Scripted::new(vec![json!({ "ok": "quick" })]);
-    let outcome = runtime.execute(&skill, &[json!({ "mode": "fast" })], &mut fast).unwrap();
-    assert_eq!(outcome, ExecutionOutcome::Completed { result: json!({ "ok": "quick" }) });
+    let fast = Scripted::new(vec![json!({ "ok": "quick" })]);
+    let (outcome, fast) = runtime.execute(&skill, &[json!({ "mode": "fast" })], fast);
+    assert_eq!(outcome.unwrap(), ExecutionOutcome::Completed { result: json!({ "ok": "quick" }) });
     assert_eq!(fast.calls, vec![("fast-mcp".into(), "quick".into(), json!({}))]);
 
-    let mut slow = Scripted::new(vec![json!({ "ok": "thorough" })]);
-    let outcome = runtime.execute(&skill, &[json!({ "mode": "slow" })], &mut slow).unwrap();
-    assert_eq!(outcome, ExecutionOutcome::Completed { result: json!({ "ok": "thorough" }) });
+    let slow = Scripted::new(vec![json!({ "ok": "thorough" })]);
+    let (outcome, slow) = runtime.execute(&skill, &[json!({ "mode": "slow" })], slow);
+    assert_eq!(outcome.unwrap(), ExecutionOutcome::Completed { result: json!({ "ok": "thorough" }) });
     assert_eq!(slow.calls, vec![("slow-mcp".into(), "thorough".into(), json!({}))]);
 }
 
@@ -220,11 +220,10 @@ fn fuel_exhaustion_is_reported_cleanly() {
     let wasm = mined_chain();
     let runtime = SkillRuntime::new().unwrap().with_fuel_budget(1);
     let skill = runtime.compile(&wasm).unwrap();
-    let mut executor = Scripted::new(vec![]);
-    let error = runtime
-        .execute(&skill, &[json!("a"), json!("b"), json!("c")], &mut executor)
-        .unwrap_err();
-    assert_eq!(error, RuntimeError::FuelExhausted);
+    let executor = Scripted::new(vec![]);
+    let (error, executor) =
+        runtime.execute(&skill, &[json!("a"), json!("b"), json!("c")], executor);
+    assert_eq!(error.unwrap_err(), RuntimeError::FuelExhausted);
     assert!(executor.calls.is_empty());
 }
 
@@ -236,12 +235,12 @@ fn tool_allowlist_rejection_blocks_executor() {
         SkillRuntime::new().unwrap().allow_tool("github-mcp", "create_issue");
     let skill = runtime.compile(&wasm).unwrap();
     let params = vec![json!("Fix login F"), json!("frank@acme.com"), json!("issue 406 filed")];
-    let mut executor =
+    let executor =
         Scripted::new(vec![json!({ "issue_id": 406, "url": "https://git.example/x/406" })]);
 
-    let error = runtime.execute(&skill, &params, &mut executor).unwrap_err();
+    let (error, executor) = runtime.execute(&skill, &params, executor);
     assert_eq!(
-        error,
+        error.unwrap_err(),
         RuntimeError::ToolBlocked {
             server: "postgres-mcp".into(),
             tool: "insert_row".into(),
@@ -277,67 +276,106 @@ fn unknown_import_is_rejected_at_instantiation() {
 
     let runtime = SkillRuntime::new().unwrap();
     let skill = runtime.compile(&module.finish()).unwrap();
-    let mut executor = Scripted::new(vec![]);
-    let error = runtime.execute(&skill, &[], &mut executor).unwrap_err();
+    let (error, _) = runtime.execute(&skill, &[], Scripted::new(vec![]));
+    let error = error.unwrap_err();
     assert!(
         matches!(error, RuntimeError::Sandbox(_)),
         "unknown import must surface as a sandbox error, got {error:?}"
     );
 }
 
+/// End-to-end regression for the reserved-`$ref` bypass: a literal
+/// `{"$ref": 0}` payload (e.g. a JSON-Schema argument) must reach the tool
+/// verbatim as data, never reinterpreted as a reference slot.
 #[test]
-fn zz_probe_fuel() {
-    let wasm = mined_chain();
-    for budget in [10_000u64, 100_000, 1_000_000, 10_000_000, 100_000_000, 1_000_000_000] {
-        let runtime = SkillRuntime::new().unwrap().with_fuel_budget(budget);
-        let skill = runtime.compile(&wasm).unwrap();
-        let mut executor = Scripted::new(vec![
-            json!({ "issue_id": 404, "url": "https://git.example/x/404" }),
-            json!({ "row": 9004 }),
-            json!({ "ok": true, "ts": "ts-4" }),
-        ]);
-        let outcome = runtime.execute(
-            &skill,
-            &[json!("Fix login D"), json!("dave@acme.com"), json!("issue 404 filed")],
-            &mut executor,
-        );
-        println!("budget {budget}: {outcome:?}");
-    }
+fn literal_ref_key_payload_passes_through_as_data() {
+    let function = Function {
+        blocks: vec![Block {
+            ops: vec![
+                IrOp::CallTool {
+                    server: "schema-mcp".into(),
+                    tool: "validate".into(),
+                    args_template: ValueTemplate::Literal(json!({ "schema": { "$ref": 0 } })),
+                },
+                IrOp::Return { value: ValueId(0) },
+            ],
+        }],
+    };
+    let wasm = compile(&function).unwrap();
+    let runtime = SkillRuntime::new().unwrap();
+    let skill = runtime.compile(&wasm).unwrap();
+    let executor = Scripted::new(vec![json!({ "valid": true })]);
+    let (outcome, executor) = runtime.execute(&skill, &[], executor);
+
+    assert_eq!(
+        outcome.unwrap(),
+        ExecutionOutcome::Completed { result: json!({ "valid": true }) }
+    );
+    assert_eq!(
+        executor.calls,
+        vec![(
+            "schema-mcp".into(),
+            "validate".into(),
+            json!({ "schema": { "$ref": 0 } }),
+        )]
+    );
 }
 
+/// Regression: escaped keys (containing `.` or `[`) must resolve to the flat
+/// key's value, not to a nested expansion — miner and runtime share the same
+/// parser, so the lifted path round-trips.
 #[test]
-fn zz_probe_dump() {
-    // Trivial module: no imports, straight return.
-    let mut module = wasm_encoder::Module::new();
-    let mut types = wasm_encoder::TypeSection::new();
-    types.ty().function(vec![], vec![wasm_encoder::ValType::I32]);
-    module.section(&types);
-    let mut funcs = wasm_encoder::FunctionSection::new();
-    funcs.function(0);
-    module.section(&funcs);
-    let mut mems = wasm_encoder::MemorySection::new();
-    mems.memory(wasm_encoder::MemoryType { minimum: 1, maximum: None, memory64: false, shared: false, page_size_log2: None });
-    module.section(&mems);
-    let mut exports = wasm_encoder::ExportSection::new();
-    exports.export("run", wasm_encoder::ExportKind::Func, 0);
-    exports.export("memory", wasm_encoder::ExportKind::Memory, 0);
-    module.section(&exports);
-    let mut code = wasm_encoder::CodeSection::new();
-    let mut body = wasm_encoder::Function::new(vec![]);
-    body.instruction(&wasm_encoder::Instruction::I32Const(7));
-    body.instruction(&wasm_encoder::Instruction::End);
-    code.function(&body);
-    module.section(&code);
-    let trivial = module.finish();
+fn json_extract_resolves_escaped_keys() {
+    let function = Function {
+        blocks: vec![Block {
+            ops: vec![
+                IrOp::Param { index: 0, schema: JsonType::Object },
+                IrOp::JsonExtract { source: ValueId(0), path: "$[\"a.b\"]".into() },
+                IrOp::Return { value: ValueId(1) },
+            ],
+        }],
+    };
+    let wasm = compile(&function).unwrap();
+    let runtime = SkillRuntime::new().unwrap();
+    let skill = runtime.compile(&wasm).unwrap();
+    let (outcome, _) = runtime.execute(
+        &skill,
+        &[json!({ "a": { "b": "nested" }, "a.b": "flat" })],
+        Scripted::new(vec![]),
+    );
 
-    for budget in [1_000_000u64, 1_000_000_000] {
-        let runtime = SkillRuntime::new().unwrap().with_fuel_budget(budget);
-        let skill = runtime.compile(&trivial).unwrap();
-        let mut executor = Scripted::new(vec![]);
-        let outcome = runtime.execute(&skill, &[], &mut executor);
-        println!("trivial budget {budget}: {outcome:?}");
-    }
+    assert_eq!(
+        outcome.unwrap(),
+        ExecutionOutcome::Completed { result: json!("flat") }
+    );
+}
 
-    let wasm = mined_chain();
-    println!("=== mined module ===\n{}", wasmprinter::print_bytes(&wasm).unwrap());
+/// Regression: an oversized upstream tool response must be rejected cleanly
+/// at the host handle budget instead of being retained without bound.
+#[test]
+fn oversized_tool_response_hits_handle_budget() {
+    let function = Function {
+        blocks: vec![Block {
+            ops: vec![
+                IrOp::CallTool {
+                    server: "big-mcp".into(),
+                    tool: "dump".into(),
+                    args_template: ValueTemplate::Literal(json!({})),
+                },
+                IrOp::Return { value: ValueId(0) },
+            ],
+        }],
+    };
+    let wasm = compile(&function).unwrap();
+    let runtime = SkillRuntime::new().unwrap().with_max_handle_bytes(1024);
+    let skill = runtime.compile(&wasm).unwrap();
+    let executor = Scripted::new(vec![Value::String("x".repeat(4096))]);
+
+    let (error, executor) = runtime.execute(&skill, &[], executor);
+    assert_eq!(error.unwrap_err(), RuntimeError::HandleBudgetExceeded);
+    assert_eq!(
+        executor.calls.len(),
+        1,
+        "the tool call itself ran; only retention was refused"
+    );
 }

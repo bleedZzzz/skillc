@@ -823,7 +823,6 @@ dependencies = [
  "skillc-ir",
  "skillc-miner",
  "wasm-encoder 0.264.0",
- "wasmprinter",
  "wasmtime",
 ]
 

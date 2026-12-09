@@ -287,9 +287,12 @@ fn depth(block_index: usize, target: u32) -> u32 {
     (target as usize - block_index - 1) as u32
 }
 
-/// Serialize an args template to JSON, replacing each [`ValueTemplate::Ref`]
-/// with a `{"$ref": slot}` placeholder; `refs` collects the referenced value
-/// ids in walk order, so slot `k` corresponds to `refs[k]` on the guest side.
+/// Serialize a template into the tagged wire encoding documented in `abi`:
+/// every node is a one-key object — `{"l": <literal>}`, `{"r": <slot>}`,
+/// `{"a": [nodes]}`, or `{"o": [[key, node], ...]}` — so literal data
+/// (including payloads that legitimately use a `"$ref"` key) can never be
+/// mistaken for a reference. `refs` collects the referenced value ids in walk
+/// order, so slot `k` corresponds to `refs[k]` on the guest side.
 fn walk_template(
     template: &ValueTemplate,
     refs: &mut Vec<ValueId>,
@@ -297,27 +300,27 @@ fn walk_template(
 ) {
     match template {
         ValueTemplate::Ref { id } => {
-            *json = serde_json::json!({ "$ref": refs.len() });
+            *json = serde_json::json!({ "r": refs.len() });
             refs.push(*id);
         }
-        ValueTemplate::Literal(value) => *json = value.clone(),
+        ValueTemplate::Literal(value) => *json = serde_json::json!({ "l": value }),
         ValueTemplate::Array(items) => {
-            let mut array = Vec::with_capacity(items.len());
+            let mut nodes = Vec::with_capacity(items.len());
             for item in items {
                 let mut entry = serde_json::Value::Null;
                 walk_template(item, refs, &mut entry);
-                array.push(entry);
+                nodes.push(entry);
             }
-            *json = serde_json::Value::Array(array);
+            *json = serde_json::json!({ "a": nodes });
         }
         ValueTemplate::Object(map) => {
-            let mut object = serde_json::Map::new();
+            let mut pairs = Vec::with_capacity(map.len());
             for (key, value) in map {
                 let mut entry = serde_json::Value::Null;
                 walk_template(value, refs, &mut entry);
-                object.insert(key.clone(), entry);
+                pairs.push(serde_json::json!([key, entry]));
             }
-            *json = serde_json::Value::Object(object);
+            *json = serde_json::json!({ "o": pairs });
         }
     }
 }

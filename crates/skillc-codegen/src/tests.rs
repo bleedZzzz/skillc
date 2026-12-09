@@ -224,3 +224,87 @@ fn emitted_module_has_the_abi_surface() {
     );
     assert_eq!(exports, vec!["run", "memory"]);
 }
+
+/// Import-arity regression guard (the `eval_json_eq` mismatch): every
+/// `abi::IMPORTS` row must equal the Wasm function type emitted for it, and
+/// a module that calls all nine host functions must still validate, so any
+/// drift between the emitter's call sites and the declared imports fails
+/// here instead of at runtime.
+#[test]
+fn import_arities_match_emitted_types() {
+    // One op per imported host function: `get_param` (Param), `call_tool`
+    // (CallTool), `json_extract`, `format_string`, the three `eval_json_*`
+    // predicates (Guards), `deopt` (each guard's failure arm), and
+    // `set_return` (Return).
+    let function = function(vec![vec![
+        IrOp::Param { index: 0, schema: JsonType::Object },
+        IrOp::JsonExtract { source: ValueId(0), path: "$.a".into() },
+        IrOp::Guard {
+            condition: Predicate::JsonEq {
+                source: ValueId(1),
+                path: "$".into(),
+                expected: serde_json::json!("x"),
+            },
+            on_fail: DeoptReason::PredicateFailed { detail: "eq".into() },
+        },
+        IrOp::Guard {
+            condition: Predicate::JsonMissing { source: ValueId(1), path: "$.b".into() },
+            on_fail: DeoptReason::CapabilityMissing { capability: "missing".into() },
+        },
+        IrOp::Guard {
+            condition: Predicate::JsonIs { source: ValueId(1), schema: JsonType::String },
+            on_fail: DeoptReason::PredicateFailed { detail: "is".into() },
+        },
+        IrOp::FormatString { template: "{0}".into(), args: vec![ValueId(1)] },
+        IrOp::CallTool {
+            server: "srv".into(),
+            tool: "tool".into(),
+            args_template: ValueTemplate::Literal(serde_json::json!({})),
+        },
+        IrOp::Return { value: ValueId(6) },
+    ]]);
+    let wasm = compile(&function).expect("module calling every host function must compile");
+
+    // Call-site arity: wasmparser rejects any `call` whose argument count
+    // disagrees with the imported function's declared type.
+    assert_valid(&wasm);
+
+    let mut types: Vec<(usize, usize)> = Vec::new();
+    let mut imports: Vec<(&str, &str, u32)> = Vec::new();
+    for payload in wasmparser::Parser::new(0).parse_all(&wasm) {
+        match payload.expect("parseable payload") {
+            wasmparser::Payload::TypeSection(reader) => {
+                for group in reader {
+                    for ty in group.expect("valid rec group").types() {
+                        let func = ty.unwrap_func();
+                        types.push((func.params().len(), func.results().len()));
+                    }
+                }
+            }
+            wasmparser::Payload::ImportSection(reader) => {
+                for entry in reader {
+                    match entry.expect("valid import") {
+                        wasmparser::Imports::Single(_, import) => {
+                            let wasmparser::TypeRef::Func(type_index) = import.ty else {
+                                panic!("host import {} must be a function", import.name);
+                            };
+                            imports.push((import.module, import.name, type_index));
+                        }
+                        other => panic!("unexpected import encoding: {other:?}"),
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    assert_eq!(imports.len(), crate::abi::IMPORTS.len(), "every host import must be emitted");
+    for (index, &(module, name, type_index)) in imports.iter().enumerate() {
+        let (expected_name, param_count, has_result) = crate::abi::IMPORTS[index];
+        assert_eq!(module, crate::abi::HOST_MODULE);
+        assert_eq!(name, expected_name, "import {index} out of order");
+        let (params, results) = types[type_index as usize];
+        assert_eq!(params, param_count, "import {name} param count drift");
+        assert_eq!(results > 0, has_result, "import {name} result arity drift");
+    }
+}

@@ -2,7 +2,8 @@
 //!
 //! [`validate`] enforces the structural invariants the compiler relies on:
 //! forward-only control flow, exactly one terminator per block, use-after-def
-//! SSA references, contiguous `param` indices, and non-empty metadata fields.
+//! SSA references, contiguous `param` indices, non-empty metadata fields, and
+//! resource limits on function size.
 
 use crate::{BlockId, DeoptReason, Function, IrOp, Predicate, ValueId, ValueTemplate};
 use std::fmt;
@@ -12,7 +13,10 @@ use std::fmt;
 pub enum ValidationError {
     /// The function has no blocks.
     EmptyFunction,
-    /// The function has more instructions than a [`ValueId`] can address.
+    /// The function has more blocks than [`MAX_BLOCKS`].
+    TooManyBlocks { blocks: usize },
+    /// The function has more instructions than [`MAX_OPS`] (or than a
+    /// [`ValueId`] can address).
     TooManyInstructions,
     /// A block does not end in `branch` or `return`.
     MissingTerminator { block: BlockId },
@@ -45,7 +49,12 @@ impl fmt::Display for ValidationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::EmptyFunction => write!(f, "function has no blocks"),
-            Self::TooManyInstructions => write!(f, "function exceeds u32::MAX instructions"),
+            Self::TooManyBlocks { blocks } => {
+                write!(f, "function has {blocks} blocks, exceeding the {MAX_BLOCKS}-block limit")
+            }
+            Self::TooManyInstructions => {
+                write!(f, "function exceeds the {MAX_OPS}-instruction limit")
+            }
             Self::MissingTerminator { block } => {
                 write!(f, "block {block} does not end in `branch` or `return`")
             }
@@ -94,30 +103,45 @@ impl fmt::Display for ValidationError {
 
 impl std::error::Error for ValidationError {}
 
+/// Maximum blocks a validated function may contain. The validator's
+/// dominance analysis allocates O(n²) booleans, so this cap doubles as a
+/// memory bound (~16 MiB of dominance state at the limit); no real mined
+/// skill comes anywhere near it, and adversarial IR is rejected up front.
+pub const MAX_BLOCKS: usize = 4_096;
+
+/// Maximum total instructions a validated function may contain. Mined hot
+/// paths are straight-line chains of a few dozen ops; this cap is orders of
+/// magnitude above any legitimate function.
+pub const MAX_OPS: usize = 262_144;
+
 /// Validate an SSA workflow function.
 ///
 /// # Errors
 ///
 /// Returns the first [`ValidationError`] found, checked in this order:
-/// block structure and terminators, branch targets, reachability, SSA value
-/// references with dominance (including those nested in [`ValueTemplate`] and
-/// [`Predicate`]), empty metadata fields, and `param` index contiguity.
+/// resource limits, block structure and terminators, branch targets,
+/// reachability, SSA value references with dominance (including those nested
+/// in [`ValueTemplate`] and [`Predicate`]), empty metadata fields, and
+/// `param` index contiguity.
 pub fn validate(function: &Function) -> Result<(), ValidationError> {
     let n_blocks = function.blocks.len();
     if n_blocks == 0 {
         return Err(ValidationError::EmptyFunction);
     }
+    if n_blocks > MAX_BLOCKS {
+        return Err(ValidationError::TooManyBlocks { blocks: n_blocks });
+    }
 
     // `starts[b]` is the flat index of block b's first instruction, so every
     // SSA value is its flat instruction index across the whole function.
     let mut starts = Vec::with_capacity(n_blocks);
-    let mut total: u32 = 0;
+    let mut total: usize = 0;
     for block in &function.blocks {
-        starts.push(total);
-        total = match total.checked_add(block.ops.len() as u32) {
-            Some(next) => next,
-            None => return Err(ValidationError::TooManyInstructions),
-        };
+        starts.push(total as u32);
+        total += block.ops.len();
+        if total > MAX_OPS {
+            return Err(ValidationError::TooManyInstructions);
+        }
     }
 
     // Every block ends in exactly one terminator, and branches target
@@ -176,7 +200,7 @@ pub fn validate(function: &Function) -> Result<(), ValidationError> {
     }
 
     // Flat instruction index → block that contains it.
-    let mut def_block: Vec<usize> = Vec::with_capacity(total as usize);
+    let mut def_block: Vec<usize> = Vec::with_capacity(total);
     for (bi, block) in function.blocks.iter().enumerate() {
         for _ in &block.ops {
             def_block.push(bi);
@@ -228,7 +252,7 @@ pub fn validate(function: &Function) -> Result<(), ValidationError> {
     // position in the same block, or a block on every path to the use.
     let check_use = |block: BlockId, index: usize, value: ValueId| -> Result<(), ValidationError> {
         let pos = starts[block.0 as usize] + index as u32;
-        if value.0 >= total {
+        if value.0 as usize >= total {
             Err(ValidationError::ValueOutOfRange { block, index, value })
         } else if !produces[value.0 as usize] {
             Err(ValidationError::RefToNonValue { block, index, value })

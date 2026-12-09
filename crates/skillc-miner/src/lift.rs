@@ -2,6 +2,7 @@
 //! references to earlier outputs (dataflow tainting, spec step 5.2.1).
 
 use crate::Trace;
+use skillc_ir::{encode_path, PathSegment};
 use std::collections::BTreeMap;
 
 /// Where a lifted value came from.
@@ -124,23 +125,44 @@ fn find_ref(value: &serde_json::Value, sources: &[SourceEntry<'_>]) -> Option<(S
         return None;
     }
     sources.iter().find_map(|entry| {
-        let path = find_path(entry.json, value, "$")?;
+        let path = find_path(entry.json, value)?;
         Some((entry.source.clone(), path))
     })
 }
 
-/// Lexicographically first path at which `needle` appears as a leaf, built as
-/// `$.key.sub[0]`. Keys containing `.` or `[` produce ambiguous paths —
-/// shortcut: acceptable for milestone 2, escape when paths meet real-world keys.
-fn find_path(json: &serde_json::Value, needle: &serde_json::Value, prefix: &str) -> Option<String> {
-    match json {
-        serde_json::Value::Object(map) => map.iter().find_map(|(key, value)| {
-            find_path(value, needle, &format!("{prefix}.{key}"))
-        }),
-        serde_json::Value::Array(items) => items.iter().enumerate().find_map(|(i, value)| {
-            find_path(value, needle, &format!("{prefix}[{i}]"))
-        }),
-        leaf if leaf == needle => Some(prefix.to_string()),
-        _ => None,
+/// Lexicographically first path at which `needle` appears as a leaf, encoded
+/// with [`skillc_ir::encode_path`] so keys containing `.`, `[`, `]`, or
+/// quotes round-trip exactly into the runtime's parser.
+fn find_path(json: &serde_json::Value, needle: &serde_json::Value) -> Option<String> {
+    fn walk(
+        json: &serde_json::Value,
+        needle: &serde_json::Value,
+        segments: &mut Vec<PathSegment>,
+    ) -> Option<()> {
+        match json {
+            serde_json::Value::Object(map) => map.iter().find_map(|(key, value)| {
+                segments.push(PathSegment::Key(key.clone()));
+                if walk(value, needle, segments).is_some() {
+                    Some(())
+                } else {
+                    segments.pop();
+                    None
+                }
+            }),
+            serde_json::Value::Array(items) => items.iter().enumerate().find_map(|(index, value)| {
+                segments.push(PathSegment::Index(index));
+                if walk(value, needle, segments).is_some() {
+                    Some(())
+                } else {
+                    segments.pop();
+                    None
+                }
+            }),
+            leaf if leaf == needle => Some(()),
+            _ => None,
+        }
     }
+    let mut segments = Vec::new();
+    walk(json, needle, &mut segments)?;
+    Some(encode_path(&segments))
 }

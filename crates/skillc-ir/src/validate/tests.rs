@@ -550,3 +550,48 @@ fn errors_display_without_panicking() {
     let e = err(&function(vec![vec![param(0)]]));
     assert!(e.to_string().contains("block b0"), "{e}");
 }
+
+/// Resource limits: oversized functions are rejected up front, before the
+/// validator's superlinear dominance analysis can allocate.
+#[test]
+fn oversized_functions_are_rejected_by_resource_limits() {
+    use crate::validate::{MAX_BLOCKS, MAX_OPS};
+
+    // Block-count cap, checked before any per-instruction work.
+    let too_many_blocks = Function {
+        blocks: (0..MAX_BLOCKS + 1).map(|_| Block { ops: vec![ret(0)] }).collect(),
+    };
+    assert!(matches!(
+        validate(&too_many_blocks),
+        Err(ValidationError::TooManyBlocks { .. })
+    ));
+
+    // Instruction cap, checked before dominance matrices allocate.
+    let guard = IrOp::Guard {
+        condition: Predicate::True,
+        on_fail: DeoptReason::CapabilityMissing { capability: "cap".into() },
+    };
+    let too_many_ops = function(vec![vec![guard; MAX_OPS + 1]]);
+    assert!(matches!(
+        validate(&too_many_ops),
+        Err(ValidationError::TooManyInstructions)
+    ));
+
+    // A function at exactly the limits still validates. Every block must be
+    // reachable, so the chain branches strictly forward: block i targets
+    // i+1 and i+2, and the last two blocks return.
+    let mut blocks = Vec::with_capacity(MAX_BLOCKS);
+    for i in 0..MAX_BLOCKS - 2 {
+        // Only the entry block defines the param; every block branches
+        // strictly forward to i+1 and i+2, keeping the whole chain reachable.
+        let mut ops = Vec::new();
+        if i == 0 {
+            ops.push(param(0));
+        }
+        ops.push(branch(Predicate::True, (i + 1) as u32, (i + 2) as u32));
+        blocks.push(Block { ops });
+    }
+    blocks.push(Block { ops: vec![ret(0)] });
+    blocks.push(Block { ops: vec![ret(0)] });
+    assert!(validate(&Function { blocks }).is_ok());
+}

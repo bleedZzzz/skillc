@@ -3,6 +3,41 @@
 use crate::*;
 use serde_json::json;
 
+/// Regression: a trigger holding both a nested expansion and a flat key whose
+/// name embeds path syntax must record the flat key as an escaped bracket
+/// segment, so synthesis and the runtime resolve the recorded leaf — not the
+/// nested one.
+#[test]
+fn dotted_and_bracketed_keys_encode_unambiguously() {
+    let trace = Trace {
+        trigger: json!({ "a": { "b": "SECRET-VALUE" }, "a.b": "PUBLIC-VALUE" }),
+        steps: vec![ToolCall {
+            server: "s".into(),
+            tool: "t".into(),
+            arguments: json!({ "q": "PUBLIC-VALUE" }),
+            output: json!({}),
+            success: true,
+        }],
+    };
+    let lifted = lift(&trace);
+    assert_eq!(
+        lifted.steps[0].args_template,
+        SymbolicValue::Object(
+            [("q".to_string(), SymbolicValue::Ref {
+                source: Source::Trigger,
+                path: "$[\"a.b\"]".into(),
+            })]
+            .into_iter()
+            .collect()
+        )
+    );
+    // And the recorded path must resolve back to the flat leaf, not "a"→"b".
+    assert_eq!(
+        skillc_ir::json_get(&trace.trigger, "$[\"a.b\"]"),
+        Some(&json!("PUBLIC-VALUE"))
+    );
+}
+
 #[test]
 fn is_distinguishing_rejects_common_scalars() {
     assert!(!is_distinguishing(&json!(true)));

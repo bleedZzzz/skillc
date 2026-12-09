@@ -13,8 +13,10 @@
 //! definition that dominates the using block. Run [`validate`] before handing
 //! a function to the compiler.
 
+pub mod path;
 pub mod validate;
 
+pub use path::{encode_path, json_get, parse_path, PathSegment};
 pub use validate::{validate, ValidationError};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
