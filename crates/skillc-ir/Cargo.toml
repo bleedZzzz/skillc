@@ -1,0 +1,14 @@
+[package]
+name = "skillc-ir"
+version = "0.1.0"
+edition = "2021"
+description = "Typed SSA workflow IR for skillc, the trace-JIT compiler from MCP agent trajectories to WebAssembly"
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+[dev-dependencies]
+# Binary round-trips need a self-describing format; bincode cannot decode the
+# internally tagged `IrOp` / untagged `ValueTemplate` representations.
+rmp-serde = "1.3"
