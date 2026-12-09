@@ -6,5 +6,6 @@ description = "Trace normalizer, dataflow extractor and hot-path miner for skill
 
 [dependencies]
 blake3 = "1"
+serde = { version = "1.0", features = ["derive"] }
 serde_json = "1"
 skillc-ir = { path = "../skillc-ir" }

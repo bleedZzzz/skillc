@@ -16,10 +16,11 @@ pub mod synthesize;
 pub use lift::{is_distinguishing, lift, LiftedStep, LiftedTrace, Source, SymbolicValue};
 pub use synthesize::{synthesize, SynthesisOutput};
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 /// One recorded MCP tool invocation: its request and its JSON response.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ToolCall {
     pub server: String,
     pub tool: String,
@@ -32,7 +33,7 @@ pub struct ToolCall {
 
 /// A recorded agent trajectory: the agent-supplied trigger parameters plus
 /// the tool calls they caused, in execution order.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Trace {
     pub trigger: serde_json::Value,
     pub steps: Vec<ToolCall>,
