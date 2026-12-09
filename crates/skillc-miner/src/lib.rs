@@ -14,7 +14,7 @@ pub mod lift;
 pub mod synthesize;
 
 pub use lift::{is_distinguishing, lift, LiftedStep, LiftedTrace, Source, SymbolicValue};
-pub use synthesize::synthesize;
+pub use synthesize::{synthesize, SynthesisOutput};
 
 use std::collections::HashMap;
 
@@ -55,6 +55,8 @@ impl Default for MinerConfig {
 
 #[derive(Debug, Default)]
 struct Cluster {
+    /// The recorded runs that formed the cluster, parallel to `runs`.
+    traces: Vec<Trace>,
     runs: Vec<LiftedTrace>,
     promoted: bool,
 }
@@ -91,6 +93,21 @@ impl std::fmt::Display for MinerError {
 
 impl std::error::Error for MinerError {}
 
+/// A hot path ready for compilation and equivalence verification.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PromotedCandidate {
+    /// Structural BLAKE3 hash of the promoted cluster.
+    pub hash: blake3::Hash,
+    /// Synthesized, validated SSA function.
+    pub function: skillc_ir::Function,
+    /// The recorded runs that formed the cluster, in observation order.
+    pub traces: Vec<Trace>,
+    /// For each recorded trace, the exact argument list for `function`'s
+    /// `IrOp::Param` inputs, indexed by param index — so `skillc-verify` can
+    /// replay every run directly, without re-mining.
+    pub replay_inputs: Vec<Vec<serde_json::Value>>,
+}
+
 impl Miner {
     pub fn new(config: MinerConfig) -> Self {
         Self { config, clusters: HashMap::new() }
@@ -98,17 +115,17 @@ impl Miner {
 
     /// Record one observed run.
     ///
-    /// Returns the synthesized [`skillc_ir::Function`] exactly once, on the
-    /// observation that pushes a cluster to the promotion threshold. Runs
-    /// with a failed step or fewer than `min_steps` steps are ignored: they
-    /// can never contribute to promotion (100% success rate requirement).
+    /// Returns a [`PromotedCandidate`] exactly once, on the observation that
+    /// pushes a cluster to the promotion threshold. Runs with a failed step
+    /// or fewer than `min_steps` steps are ignored: they can never contribute
+    /// to promotion (100% success rate requirement).
     ///
     /// # Errors
     ///
     /// Returns [`MinerError`] if cross-run generalization finds an
     /// inconsistency (defensive) or the synthesized function fails IR
     /// validation.
-    pub fn observe(&mut self, trace: &Trace) -> Result<Option<skillc_ir::Function>, MinerError> {
+    pub fn observe(&mut self, trace: &Trace) -> Result<Option<PromotedCandidate>, MinerError> {
         if trace.steps.len() < self.config.min_steps {
             return Ok(None);
         }
@@ -118,12 +135,19 @@ impl Miner {
         let lifted = lift(trace);
         let hash = structural_hash(&lifted);
         let cluster = self.clusters.entry(hash).or_default();
+        cluster.traces.push(trace.clone());
         cluster.runs.push(lifted);
         if cluster.promoted || cluster.runs.len() < self.config.min_runs {
             return Ok(None);
         }
         cluster.promoted = true;
-        Ok(Some(synthesize(&cluster.runs)?))
+        let output = synthesize(&cluster.runs)?;
+        Ok(Some(PromotedCandidate {
+            hash,
+            function: output.function,
+            traces: cluster.traces.clone(),
+            replay_inputs: output.replay_inputs,
+        }))
     }
 }
 

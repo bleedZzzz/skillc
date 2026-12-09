@@ -86,6 +86,15 @@ fn every_op_round_trips_json_and_binary() {
                 detail: "missing ok flag".into(),
             },
         },
+        IrOp::Guard {
+            condition: Predicate::JsonIs {
+                source: ValueId(0),
+                schema: JsonType::Number,
+            },
+            on_fail: DeoptReason::PredicateFailed {
+                detail: "type drift".into(),
+            },
+        },
         IrOp::Branch {
             condition: Predicate::JsonMissing {
                 source: ValueId(0),

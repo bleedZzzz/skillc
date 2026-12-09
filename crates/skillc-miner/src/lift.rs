@@ -28,6 +28,9 @@ pub struct LiftedStep {
     pub server: String,
     pub tool: String,
     pub args_template: SymbolicValue,
+    /// The recorded JSON output, carried so synthesis can pin extract guard
+    /// types to what was actually observed.
+    pub output: serde_json::Value,
 }
 
 /// A lifted trace. The trigger is carried along because synthesis resolves
@@ -86,6 +89,7 @@ pub fn lift(trace: &Trace) -> LiftedTrace {
             // Sources 0..=k are the trigger plus steps 0..k-1: the step's own
             // output and later steps are excluded by construction.
             args_template: lift_value(&step.arguments, &sources[..k + 1]),
+            output: step.output.clone(),
         })
         .collect();
     LiftedTrace { trigger: trace.trigger.clone(), steps }

@@ -326,7 +326,7 @@ fn check_template(
 
 fn check_predicate(condition: &Predicate, block: BlockId, index: usize) -> Result<(), ValidationError> {
     match condition {
-        Predicate::True => Ok(()),
+        Predicate::True | Predicate::JsonIs { .. } => Ok(()),
         Predicate::JsonEq { path, .. } | Predicate::JsonMissing { path, .. } => {
             require_non_empty("path", path, block, index)
         }

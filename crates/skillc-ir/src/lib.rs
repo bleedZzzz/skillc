@@ -88,6 +88,9 @@ pub enum Predicate {
     },
     /// `source` has no value at `path`.
     JsonMissing { source: ValueId, path: String },
+    /// `source` itself has the given JSON type; used by guards that pin the
+    /// shape observed at compile time so upstream schema drift deopts.
+    JsonIs { source: ValueId, schema: JsonType },
 }
 
 /// A JSON template for MCP tool arguments with embedded SSA value references.
@@ -244,7 +247,9 @@ fn collect_template_refs(template: &ValueTemplate, out: &mut Vec<ValueId>) {
 fn collect_predicate_refs(predicate: &Predicate, out: &mut Vec<ValueId>) {
     match predicate {
         Predicate::True => {}
-        Predicate::JsonEq { source, .. } | Predicate::JsonMissing { source, .. } => {
+        Predicate::JsonEq { source, .. }
+        | Predicate::JsonMissing { source, .. }
+        | Predicate::JsonIs { source, .. } => {
             out.push(*source);
         }
     }
