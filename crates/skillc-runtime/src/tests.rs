@@ -95,10 +95,11 @@ fn miner_codegen_runtime_chain_executes_run_4_inputs() {
     ]);
     let (outcome, executor) = runtime.execute(&skill, &params, executor);
 
-    assert_eq!(
-        outcome.unwrap(),
-        ExecutionOutcome::Completed { result: json!({ "ok": true, "ts": "ts-4" }) }
-    );
+    assert!(matches!(
+        outcome,
+        Ok(ExecutionOutcome::Completed { ref result, .. })
+            if *result == json!({ "ok": true, "ts": "ts-4" })
+    ));
     assert_eq!(executor.calls.len(), 3);
     assert_eq!(
         executor.calls[0],
@@ -143,12 +144,11 @@ fn schema_drift_deopts_before_downstream_tools() {
     ]);
     let (outcome, executor) = runtime.execute(&skill, &params, executor);
 
-    assert_eq!(
-        outcome.unwrap(),
-        ExecutionOutcome::Deopted {
-            detail: "step 0 output at $.issue_id is no longer Number".into(),
-        }
-    );
+    assert!(matches!(
+        outcome,
+        Ok(ExecutionOutcome::Deopted { ref detail, .. })
+            if *detail == "step 0 output at $.issue_id is no longer Number"
+    ));
     assert_eq!(executor.calls.len(), 1, "guard must halt before downstream tools");
     assert_eq!(executor.calls[0].0, "github-mcp");
 }
@@ -205,12 +205,18 @@ fn multi_block_branching_and_early_return() {
 
     let fast = Scripted::new(vec![json!({ "ok": "quick" })]);
     let (outcome, fast) = runtime.execute(&skill, &[json!({ "mode": "fast" })], fast);
-    assert_eq!(outcome.unwrap(), ExecutionOutcome::Completed { result: json!({ "ok": "quick" }) });
+    assert!(matches!(
+        outcome,
+        Ok(ExecutionOutcome::Completed { ref result, .. }) if *result == json!({ "ok": "quick" })
+    ));
     assert_eq!(fast.calls, vec![("fast-mcp".into(), "quick".into(), json!({}))]);
 
     let slow = Scripted::new(vec![json!({ "ok": "thorough" })]);
     let (outcome, slow) = runtime.execute(&skill, &[json!({ "mode": "slow" })], slow);
-    assert_eq!(outcome.unwrap(), ExecutionOutcome::Completed { result: json!({ "ok": "thorough" }) });
+    assert!(matches!(
+        outcome,
+        Ok(ExecutionOutcome::Completed { ref result, .. }) if *result == json!({ "ok": "thorough" })
+    ));
     assert_eq!(slow.calls, vec![("slow-mcp".into(), "thorough".into(), json!({}))]);
 }
 
@@ -307,10 +313,10 @@ fn literal_ref_key_payload_passes_through_as_data() {
     let executor = Scripted::new(vec![json!({ "valid": true })]);
     let (outcome, executor) = runtime.execute(&skill, &[], executor);
 
-    assert_eq!(
-        outcome.unwrap(),
-        ExecutionOutcome::Completed { result: json!({ "valid": true }) }
-    );
+    assert!(matches!(
+        outcome,
+        Ok(ExecutionOutcome::Completed { ref result, .. }) if *result == json!({ "valid": true })
+    ));
     assert_eq!(
         executor.calls,
         vec![(
@@ -344,10 +350,10 @@ fn json_extract_resolves_escaped_keys() {
         Scripted::new(vec![]),
     );
 
-    assert_eq!(
-        outcome.unwrap(),
-        ExecutionOutcome::Completed { result: json!("flat") }
-    );
+    assert!(matches!(
+        outcome,
+        Ok(ExecutionOutcome::Completed { ref result, .. }) if *result == json!("flat")
+    ));
 }
 
 /// Regression: an oversized upstream tool response must be rejected cleanly

@@ -78,14 +78,15 @@ pub trait ToolExecutor {
 #[derive(Debug, Clone, PartialEq)]
 pub enum ExecutionOutcome {
     /// The workflow completed; `result` is the value passed to
-    /// `env.set_return`.
-    Completed { result: serde_json::Value },
+    /// `env.set_return`. `fuel_consumed` is the wasmtime fuel actually
+    /// burned during the run.
+    Completed { result: serde_json::Value, fuel_consumed: u64 },
     /// The guest called `env.deopt`; the skill must fall back to raw atomic
     /// tools. The blob is the reason text emitted by the compiler's
     /// `emit_deopt` — the ABI transmits only this string (the `detail` of a
     /// `PredicateFailed` or the `capability` of a `CapabilityMissing`), so
     /// the variant itself is not recoverable on the wire.
-    Deopted { detail: String },
+    Deopted { detail: String, fuel_consumed: u64 },
 }
 
 /// Why an execution failed before producing an outcome.
@@ -350,14 +351,22 @@ impl SkillRuntime {
         };
         let call = run.call(&mut store, ());
 
+        // Fuel consumed so far, reported on every outcome. `get_fuel` fails
+        // only if metering was somehow disabled; treat that as "no burn".
+        let fuel_consumed =
+            self.fuel_budget.saturating_sub(store.get_fuel().unwrap_or(self.fuel_budget));
+
         // A deopt aborts the guest via a deliberate host error; it takes
         // precedence over any trap and is reported as a clean outcome.
         if let Some(detail) = store.data_mut().deopt.take() {
-            return (Ok(ExecutionOutcome::Deopted { detail }), store.into_data().executor);
+            return (
+                Ok(ExecutionOutcome::Deopted { detail, fuel_consumed }),
+                store.into_data().executor,
+            );
         }
         let outcome = match call {
             Ok(0) => match store.data_mut().returned.take() {
-                Some(result) => Ok(ExecutionOutcome::Completed { result }),
+                Some(result) => Ok(ExecutionOutcome::Completed { result, fuel_consumed }),
                 None => Err(RuntimeError::Sandbox("guest returned without set_return".into())),
             },
             Ok(other) => Err(RuntimeError::Sandbox(format!("run returned {other}"))),
