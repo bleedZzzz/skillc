@@ -8,7 +8,9 @@ use crate::upstream::{UpstreamError, UpstreamServer};
 use serde_json::Value;
 use skillc_ir::{Function, IrOp, JsonType};
 use skillc_miner::{Miner, MinerError, ToolCall, Trace};
-use skillc_runtime::{ExecutionOutcome, RuntimeError, SkillRuntime, ToolError, ToolExecutor};
+use skillc_runtime::{
+    CompiledSkill, ExecutionOutcome, RuntimeError, SkillRuntime, ToolError, ToolExecutor,
+};
 use skillc_store::{SkillStore, SkillSummary, StoreError};
 use skillc_verify::{VerifyConfig, VerifyError};
 use std::collections::{BTreeMap, HashMap};
@@ -56,6 +58,9 @@ pub enum ProxyError {
     /// The compiled skill deoptimized; the caller must fall back to the raw
     /// upstream tools. Not a wire error — surfaced as a structured result.
     Deopted { detail: String },
+    /// An upstream server name collides with the virtual `skillc__*` tool
+    /// namespace.
+    ReservedServerName(String),
     Store(StoreError),
     Miner(MinerError),
     Verify(VerifyError),
@@ -70,6 +75,10 @@ impl std::fmt::Display for ProxyError {
             Self::InvalidParams(detail) => write!(f, "invalid params: {detail}"),
             Self::Upstream { server, error } => write!(f, "upstream {server} failed: {error}"),
             Self::Deopted { detail } => write!(f, "skill deoptimized: {detail}"),
+            Self::ReservedServerName(name) => write!(
+                f,
+                "reserved upstream server name: {name} — its tools would collide with virtual skillc__* tools"
+            ),
             Self::Store(error) => write!(f, "skill store: {error}"),
             Self::Miner(error) => write!(f, "miner: {error}"),
             Self::Verify(error) => write!(f, "verification failed: {error}"),
@@ -99,18 +108,36 @@ pub struct Proxy {
     notifications: broadcast::Sender<Value>,
     /// Upstream calls performed by compiled skills, in execution order.
     executions: Arc<Mutex<Vec<SkillExecution>>>,
+    /// Fast-path cache: wasm BLAKE3 hex → the compiled
+    /// `(SkillRuntime, CompiledSkill)` pair. Keeping the pair together pins
+    /// one engine per artifact, so a cached skill can never be executed on a
+    /// foreign `wasmtime::Engine`.
+    compiled: Mutex<HashMap<String, Arc<(SkillRuntime, CompiledSkill)>>>,
 }
 
 impl Proxy {
     /// A proxy routing to `upstreams` (keyed by server name) and persisting
     /// promoted skills in `store`.
+    ///
+    /// # Errors
+    ///
+    /// [`ProxyError::ReservedServerName`] when an upstream server name would
+    /// make its `server__tool` names collide with virtual `skillc__*` tools.
     pub fn new(
         store: Arc<SkillStore>,
         upstreams: HashMap<String, Arc<dyn UpstreamServer>>,
         config: ProxyConfig,
-    ) -> Self {
+    ) -> Result<Self, ProxyError> {
+        for name in upstreams.keys() {
+            // `skillc` yields `skillc__tool`, and any `skillc__…` name strips
+            // straight to the virtual fast path — both would shadow (or be
+            // shadowed by) promoted skills, so neither may be registered.
+            if name == "skillc" || name.starts_with(SKILL_TOOL_PREFIX) {
+                return Err(ProxyError::ReservedServerName(name.clone()));
+            }
+        }
         let (notifications, _) = broadcast::channel(16);
-        Self {
+        Ok(Self {
             upstreams,
             store,
             miner: Mutex::new(Miner::default()),
@@ -118,7 +145,8 @@ impl Proxy {
             config,
             notifications,
             executions: Arc::new(Mutex::new(Vec::new())),
-        }
+            compiled: Mutex::new(HashMap::new()),
+        })
     }
 
     /// Proxy tuning as configured.
@@ -135,6 +163,11 @@ impl Proxy {
     /// The upstream calls performed by compiled skills so far, in order.
     pub fn skill_executions(&self) -> Vec<SkillExecution> {
         self.executions.lock().expect("execution log").clone()
+    }
+
+    /// Number of compiled skills currently held in the fast-path cache.
+    pub fn compiled_cache_len(&self) -> usize {
+        self.compiled.lock().expect("compiled-skill cache").len()
     }
 
     /// Dispatch one parsed JSON-RPC message.
@@ -278,26 +311,42 @@ impl Proxy {
             .find(|summary| virtual_tool_name(summary) == wanted)
             .ok_or_else(|| ProxyError::UnknownTool(wanted.clone()))?;
         let hash = summary.structural_hash.clone();
-        // Fail-closed BLAKE3 integrity check happens inside load_skill.
+        // Fail-closed BLAKE3 integrity check happens inside load_skill: the
+        // on-disk bytes are re-hashed on every call, so a tampered store is
+        // rejected before the cache is ever consulted.
         let record = self.store.load_skill(&hash).map_err(ProxyError::Store)?;
         let params = extract_params(&record.function, &arguments)?;
-        let mut runtime = SkillRuntime::new().map_err(ProxyError::Runtime)?;
-        // The capability allowlist comes strictly from the persisted record.
-        for (server, tool) in &record.allowed_tools {
-            runtime = runtime.allow_tool(server.clone(), tool.clone());
-        }
-        let skill = runtime.compile(&record.wasm_bytes).map_err(ProxyError::Runtime)?;
+        // Fast-path cache keyed by the wasm digest: a warm call skips
+        // Cranelift entirely. Compilation happens under the lock so a
+        // concurrent first call cannot compile the same module twice.
+        let pair = {
+            let mut cache = self.compiled.lock().expect("compiled-skill cache");
+            match cache.get(&record.wasm_hash) {
+                Some(pair) => Arc::clone(pair),
+                None => {
+                    let mut runtime = SkillRuntime::new().map_err(ProxyError::Runtime)?;
+                    // The capability allowlist comes strictly from the persisted record.
+                    for (server, tool) in &record.allowed_tools {
+                        runtime = runtime.allow_tool(server.clone(), tool.clone());
+                    }
+                    let skill =
+                        runtime.compile(&record.wasm_bytes).map_err(ProxyError::Runtime)?;
+                    let pair = Arc::new((runtime, skill));
+                    cache.insert(record.wasm_hash.clone(), Arc::clone(&pair));
+                    pair
+                }
+            }
+        };
         let upstreams = self.upstreams.clone();
         let executions = self.executions.clone();
-        // shortcut: the skill is recompiled from Wasm on every call; upgrade
-        // to a per-skill CompiledSkill cache if profiling demands it.
         let outcome = tokio::task::spawn_blocking(move || {
+            let (runtime, skill) = &*pair;
             let executor = BridgeExecutor {
                 upstreams,
                 executions,
                 handle: tokio::runtime::Handle::current(),
             };
-            runtime.execute(&skill, &params, executor)
+            runtime.execute(skill, &params, executor)
         })
         .await
         .map_err(|error| ProxyError::Internal(error.to_string()))?;

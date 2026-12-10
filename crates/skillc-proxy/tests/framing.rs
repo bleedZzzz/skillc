@@ -45,7 +45,8 @@ async fn stdio_framing_loop_end_to_end() {
         store,
         upstreams,
         ProxyConfig { max_frame_bytes: 512, ..ProxyConfig::default() },
-    ));
+    )
+    .expect("proxy accepts non-reserved upstream names"));
 
     let (proxy_side, client_side) = tokio::io::duplex(64 * 1024);
     let (proxy_reader, proxy_writer) = tokio::io::split(proxy_side);

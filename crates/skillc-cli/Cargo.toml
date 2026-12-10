@@ -1,0 +1,42 @@
+[package]
+name = "skillc-cli"
+version = "0.1.0"
+edition = "2021"
+description = "skillc command-line interface: demo, wrap, list, inspect, revoke"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "skillc"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4", default-features = false, features = [
+    "derive",
+    "std",
+    "help",
+    "usage",
+    "error-context",
+] }
+serde_json = "1"
+tokio = { version = "1", default-features = false, features = [
+    "rt-multi-thread",
+    "macros",
+    "io-std",
+    "io-util",
+    "process",
+    "sync",
+    "time",
+] }
+skillc-ir = { path = "../skillc-ir" }
+skillc-proxy = { path = "../skillc-proxy" }
+skillc-runtime = { path = "../skillc-runtime" }
+skillc-store = { path = "../skillc-store" }
+tempfile = "3"
+
+[dev-dependencies]
+tempfile = "3"
+blake3 = "1"
+skillc-miner = { path = "../skillc-miner" }
+skillc-verify = { path = "../skillc-verify" }

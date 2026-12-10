@@ -27,7 +27,8 @@ fn harness(passive_runs: usize, last_issue_output: Value) -> Harness {
         Arc::clone(&store),
         workflow_upstreams(passive_runs, last_issue_output),
         ProxyConfig::default(),
-    );
+    )
+    .expect("proxy accepts non-reserved upstream names");
     Harness { _dir: dir, store, proxy }
 }
 
@@ -210,7 +211,8 @@ async fn tampered_wasm_fails_closed_without_executing() {
     );
     let mut upstreams: HashMap<String, Arc<dyn skillc_proxy::UpstreamServer>> = HashMap::new();
     upstreams.insert("github-mcp".into(), Arc::new(mock));
-    let proxy = Proxy::new(store, upstreams, ProxyConfig::default());
+    let proxy = Proxy::new(store, upstreams, ProxyConfig::default())
+        .expect("proxy accepts non-reserved upstream names");
 
     let message = json!({
         "jsonrpc": "2.0", "id": 9, "method": "tools/call",
@@ -237,7 +239,8 @@ async fn idle_session_commits_and_promotes_without_explicit_hook() {
         Arc::clone(&store),
         workflow_upstreams(3, json!({ "issue_id": 404, "url": "https://git.example/x/404" })),
         ProxyConfig { idle_after: Some(Duration::from_secs(30)), ..ProxyConfig::default() },
-    );
+    )
+    .expect("proxy accepts non-reserved upstream names");
 
     run_workflow(&proxy, 1).await;
     tokio::time::advance(Duration::from_secs(31)).await;
@@ -255,4 +258,63 @@ async fn idle_session_commits_and_promotes_without_explicit_hook() {
     let promoted = proxy.commit_session_if_idle().expect("idle commit");
     assert!(promoted.is_some(), "the idle trigger must promote the third run");
     assert_eq!(store.list_skills().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn reserved_upstream_server_name_is_rejected() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = Arc::new(SkillStore::open(dir.path().join("skills.redb")).expect("store opens"));
+    let mut upstreams: HashMap<String, Arc<dyn skillc_proxy::UpstreamServer>> = HashMap::new();
+    upstreams.insert(
+        "skillc".into(),
+        Arc::new(common::MockUpstream::new("skillc").tool("tool", json!({ "type": "object" }))),
+    );
+    let error = match Proxy::new(store, upstreams, ProxyConfig::default()) {
+        Err(error) => error,
+        Ok(_) => panic!("upstream servers may not be named skillc"),
+    };
+    assert!(error.to_string().contains("reserved"), "got: {error}");
+}
+
+#[tokio::test]
+async fn fast_path_compiles_once_and_reuses_the_cached_skill() {
+    // Two scripted fast-path executions after the three passive runs.
+    let harness = harness(4, json!({ "issue_id": 404, "url": "https://git.example/x/404" }));
+    promote_workflow(&harness.proxy, 3).await;
+    let hash = harness.store.list_skills().unwrap()[0].structural_hash.clone();
+    let (name, _schema) = skill_tool(&harness.proxy.tools_list().await.unwrap());
+    let steps = workflow_steps(4);
+    let arguments = json!({
+        "p0": steps[0].1["title"],
+        "p1": steps[1].1["author"],
+        "p2": steps[2].1["text"],
+    });
+
+    async fn fast_call(proxy: &Proxy, name: &str, arguments: Value) -> Value {
+        let message = json!({
+            "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+            "params": { "name": name, "arguments": arguments },
+        });
+        let response = proxy.handle_message(&message).await.expect("response");
+        response["result"]["structuredContent"].clone()
+    }
+
+    let first = fast_call(&harness.proxy, &name, arguments.clone()).await;
+    assert_eq!(first, json!({ "ok": true, "ts": "ts-4" }), "first call completes");
+    assert_eq!(harness.proxy.compiled_cache_len(), 1, "first call populates the cache");
+
+    let second = fast_call(&harness.proxy, &name, arguments).await;
+    assert_eq!(second, json!({ "ok": true, "ts": "ts-5" }), "second call completes");
+    assert_eq!(
+        harness.proxy.compiled_cache_len(),
+        1,
+        "the warm call must reuse the cached CompiledSkill, not recompile"
+    );
+    assert_eq!(
+        harness.proxy.skill_executions().len(),
+        6,
+        "both runs still execute all three real upstream calls"
+    );
+    let record = harness.store.load_skill(&hash).expect("skill loads");
+    assert_eq!((record.hit_count, record.deopt_count), (2, 0));
 }
