@@ -7,9 +7,10 @@ use skillc_cli::demo;
 
 #[tokio::test]
 async fn demo_shows_promotion_warm_execution_and_clean_deopt() {
-    let report = demo::run()
+    let raw = demo::run()
         .await
         .expect("demo runs cleanly without panicking");
+    let report = demo::strip_ansi(&raw);
 
     // Runs 1-3: the wiretapped chain and the live JIT promotion.
     assert!(

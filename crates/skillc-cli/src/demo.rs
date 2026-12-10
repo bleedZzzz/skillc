@@ -42,7 +42,7 @@ fn paint(code: &str, text: impl std::fmt::Display) -> String {
 
 /// Remove the SGR sequences `paint` emits, so test assertions see plain text.
 /// shortcut: only strips ESC [ … m, which is all `paint` emits.
-fn strip_ansi(text: &str) -> String {
+pub fn strip_ansi(text: &str) -> String {
     let mut plain = String::with_capacity(text.len());
     let mut chars = text.chars();
     while let Some(c) = chars.next() {
@@ -313,7 +313,7 @@ pub async fn run() -> Result<String, String> {
             "{}\n",
             paint(
                 CYAN,
-                &format!("Run {run} — wiretapped: {}", chain.join(" -> "))
+                format!("Run {run} — wiretapped: {}", chain.join(" -> "))
             )
         ));
         match proxy
@@ -325,17 +325,17 @@ pub async fn run() -> Result<String, String> {
                 let record = store.load_skill(&hash).map_err(|error| error.to_string())?;
                 out.push_str(&format!(
                     "  {}\n",
-                    paint(GREEN, &format!("LIVE JIT PROMOTION on run {run}:"))
+                    paint(GREEN, format!("LIVE JIT PROMOTION on run {run}:"))
                 ));
                 out.push_str(&format!(
                     "  {} {}\n",
                     paint(DIM, "structural hash :"),
-                    paint(WHITE, &hash)
+                    paint(WHITE, hash.as_str())
                 ));
                 out.push_str(&format!(
                     "  {} {} (blake3)\n",
                     paint(DIM, "wasm hash       :"),
-                    paint(WHITE, &record.wasm_hash)
+                    paint(WHITE, record.wasm_hash.as_str())
                 ));
                 out.push_str(&format!(
                     "  {} {}\n",
@@ -383,7 +383,7 @@ pub async fn run() -> Result<String, String> {
         "\n{}\n",
         paint(
             CYAN,
-            &format!("Run 4 — cold vs warm wasmtime timing benchmark of {tool_name} (isolated mock counters):")
+            format!("Run 4 — cold vs warm wasmtime timing benchmark of {tool_name} (isolated mock counters):")
         )
     ));
     let params = skill_params();
@@ -452,7 +452,7 @@ pub async fn run() -> Result<String, String> {
         "  {}\n",
         paint(
             GREEN,
-            &format!("the warm path is {ratio:.1}x faster than the cold path")
+            format!("the warm path is {ratio:.1}x faster than the cold path")
         )
     ));
     out.push_str("  real tool calls executed (warm timing run, isolated counters):\n");
@@ -481,7 +481,10 @@ pub async fn run() -> Result<String, String> {
     };
     out.push_str(&format!(
         "  {}\n",
-        paint(AMBER, "guard deopt (clean, structured — no crash, no RPC error):")
+        paint(
+            AMBER,
+            "guard deopt (clean, structured — no crash, no RPC error):"
+        )
     ));
     out.push_str(&format!("    skill deoptimized: {drift}\n"));
     let postgres_during = calls_to(&log, "postgres-mcp") - postgres_before;
@@ -501,7 +504,7 @@ pub async fn run() -> Result<String, String> {
         paint(CYAN, "done —"),
         paint(
             GREEN,
-            &format!(
+            format!(
                 "promoted skills: 1 | fast-path hits: {} | clean deopts: {} | proxy cache: {} compiled skill(s), {} bytes",
                 record.hit_count,
                 record.deopt_count,
