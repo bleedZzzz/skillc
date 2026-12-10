@@ -671,8 +671,10 @@ fn read_handles<E>(
             .ok_or_else(|| wasmtime::Error::msg("handle count overflows"))?,
     )?;
     Ok(bytes
-        .chunks_exact(4)
-        .map(|chunk| i32::from_le_bytes(chunk.try_into().expect("chunks_exact(4)")))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|chunk| i32::from_le_bytes(*chunk))
         .collect())
 }
 
