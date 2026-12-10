@@ -57,7 +57,10 @@ pub enum ReplayMismatch {
         actual_tool: String,
     },
     /// The resolved arguments differ from the recorded ones.
-    ArgumentMismatch { expected: serde_json::Value, actual: serde_json::Value },
+    ArgumentMismatch {
+        expected: serde_json::Value,
+        actual: serde_json::Value,
+    },
     /// The skill invoked more tools than the trace recorded.
     UnexpectedCall,
 }
@@ -76,7 +79,11 @@ pub struct ReplayExecutor {
 impl ReplayExecutor {
     /// An executor for one recorded trace, positioned before its first step.
     pub fn new(steps: Vec<ToolCall>) -> Self {
-        Self { steps, next: 0, mismatch: None }
+        Self {
+            steps,
+            next: 0,
+            mismatch: None,
+        }
     }
 
     /// Number of recorded steps consumed so far.
@@ -153,7 +160,11 @@ pub enum VerifyError {
     /// A replayed run exceeded the handle or guest-memory limit.
     ResourceLimit { run: usize, detail: String },
     /// A replayed run called a tool outside the derived allowlist.
-    ToolBlocked { run: usize, server: String, tool: String },
+    ToolBlocked {
+        run: usize,
+        server: String,
+        tool: String,
+    },
     /// A replayed call's resolved arguments differ from the recorded ones.
     ArgumentMismatch {
         run: usize,
@@ -191,14 +202,31 @@ impl std::fmt::Display for VerifyError {
             Self::Sandbox(detail) => write!(f, "sandbox failure: {detail}"),
             Self::Deopted { run, detail } => write!(f, "run {run} deoptimized: {detail}"),
             Self::FuelExhausted { run } => write!(f, "run {run} exhausted its fuel budget"),
-            Self::ResourceLimit { run, detail } => write!(f, "run {run} hit a resource limit: {detail}"),
+            Self::ResourceLimit { run, detail } => {
+                write!(f, "run {run} hit a resource limit: {detail}")
+            }
             Self::ToolBlocked { run, server, tool } => {
                 write!(f, "run {run} called unlisted tool {server}/{tool}")
             }
-            Self::ArgumentMismatch { run, step, expected, actual } => {
-                write!(f, "run {run} call {step} argument mismatch: expected {expected}, got {actual}")
+            Self::ArgumentMismatch {
+                run,
+                step,
+                expected,
+                actual,
+            } => {
+                write!(
+                    f,
+                    "run {run} call {step} argument mismatch: expected {expected}, got {actual}"
+                )
             }
-            Self::ToolMismatch { run, step, expected_server, expected_tool, actual_server, actual_tool } => {
+            Self::ToolMismatch {
+                run,
+                step,
+                expected_server,
+                expected_tool,
+                actual_server,
+                actual_tool,
+            } => {
                 write!(
                     f,
                     "run {run} call {step} tool mismatch: expected {expected_server}/{expected_tool}, got {actual_server}/{actual_tool}"
@@ -210,8 +238,15 @@ impl std::fmt::Display for VerifyError {
             Self::UnconsumedSteps { run, remaining } => {
                 write!(f, "run {run} left {remaining} recorded steps unconsumed")
             }
-            Self::OutputMismatch { run, expected, actual } => {
-                write!(f, "run {run} output mismatch: expected {expected}, got {actual}")
+            Self::OutputMismatch {
+                run,
+                expected,
+                actual,
+            } => {
+                write!(
+                    f,
+                    "run {run} output mismatch: expected {expected}, got {actual}"
+                )
             }
         }
     }
@@ -268,7 +303,9 @@ pub fn verify(
     config: &VerifyConfig,
 ) -> Result<VerifiedSkill, VerifyError> {
     if candidate.traces.is_empty() {
-        return Err(VerifyError::InvalidCandidate("candidate has no traces".into()));
+        return Err(VerifyError::InvalidCandidate(
+            "candidate has no traces".into(),
+        ));
     }
     if candidate.replay_inputs.len() != candidate.traces.len() {
         return Err(VerifyError::InvalidCandidate(format!(
@@ -279,12 +316,13 @@ pub fn verify(
     }
 
     // Compile once; the resulting artifact is reused for every replay run.
-    let wasm_bytes = compile(&candidate.function)
-        .map_err(|error| VerifyError::Codegen(error.to_string()))?;
+    let wasm_bytes =
+        compile(&candidate.function).map_err(|error| VerifyError::Codegen(error.to_string()))?;
     let wasm_hash = blake3::hash(&wasm_bytes);
     let allowed_tools = allowed_tools(&candidate.function);
 
-    let mut runtime = SkillRuntime::new().map_err(|error| VerifyError::Sandbox(error.to_string()))?;
+    let mut runtime =
+        SkillRuntime::new().map_err(|error| VerifyError::Sandbox(error.to_string()))?;
     for (server, tool) in &allowed_tools {
         runtime = runtime.allow_tool(server.as_str(), tool.as_str());
     }
@@ -298,11 +336,16 @@ pub fn verify(
         .map_err(|error| VerifyError::Sandbox(error.to_string()))?;
 
     let mut max_fuel_used = 0u64;
-    for (run, (trace, inputs)) in
-        candidate.traces.iter().zip(&candidate.replay_inputs).enumerate()
+    for (run, (trace, inputs)) in candidate
+        .traces
+        .iter()
+        .zip(&candidate.replay_inputs)
+        .enumerate()
     {
         if trace.steps.is_empty() {
-            return Err(VerifyError::InvalidCandidate(format!("trace {run} has no steps")));
+            return Err(VerifyError::InvalidCandidate(format!(
+                "trace {run} has no steps"
+            )));
         }
         let (outcome, executor) =
             runtime.execute(&skill, inputs, ReplayExecutor::new(trace.steps.clone()));
@@ -357,7 +400,12 @@ pub fn verify(
                 let step = executor.consumed();
                 return Err(match executor.mismatch {
                     Some(ReplayMismatch::ArgumentMismatch { expected, actual }) => {
-                        VerifyError::ArgumentMismatch { run, step, expected, actual }
+                        VerifyError::ArgumentMismatch {
+                            run,
+                            step,
+                            expected,
+                            actual,
+                        }
                     }
                     Some(ReplayMismatch::ToolMismatch {
                         expected_server,
@@ -372,7 +420,9 @@ pub fn verify(
                         actual_server,
                         actual_tool,
                     },
-                    Some(ReplayMismatch::UnexpectedCall) => VerifyError::UnexpectedCall { run, step },
+                    Some(ReplayMismatch::UnexpectedCall) => {
+                        VerifyError::UnexpectedCall { run, step }
+                    }
                     None => {
                         VerifyError::Sandbox("executor failed without a recorded mismatch".into())
                     }

@@ -74,9 +74,7 @@ pub fn lower(function: &Function) -> Lowering {
         .into_iter()
         .map(|item| match item {
             Item::Instr(instruction) => instruction,
-            Item::ScratchAddr(slot) => {
-                Instruction::I32Const((scratch_base + 4 * slot) as i32)
-            }
+            Item::ScratchAddr(slot) => Instruction::I32Const((scratch_base + 4 * slot) as i32),
         })
         .collect();
     Lowering {
@@ -158,7 +156,11 @@ impl Codegen {
                 items.instr(Instruction::Call(abi::GET_PARAM));
                 items.instr(Instruction::LocalSet(self.local_of(flat)));
             }
-            IrOp::CallTool { server, tool, args_template } => {
+            IrOp::CallTool {
+                server,
+                tool,
+                args_template,
+            } => {
                 let mut refs = Vec::new();
                 let mut json = serde_json::Value::Null;
                 walk_template(args_template, &mut refs, &mut json);
@@ -215,7 +217,11 @@ impl Codegen {
                     items.instr(Instruction::End);
                 }
             }
-            IrOp::Branch { condition, then_block, else_block } => {
+            IrOp::Branch {
+                condition,
+                then_block,
+                else_block,
+            } => {
                 self.emit_eval(condition, items);
                 match condition {
                     Predicate::True => {
@@ -241,11 +247,14 @@ impl Codegen {
     fn emit_eval(&mut self, condition: &Predicate, items: &mut Vec<Item>) {
         match condition {
             Predicate::True => {}
-            Predicate::JsonEq { source, path, expected } => {
+            Predicate::JsonEq {
+                source,
+                path,
+                expected,
+            } => {
                 items.instr(Instruction::LocalGet(self.local_of(source.0)));
                 let (path_ptr, path_len) = self.intern(path.as_bytes());
-                let (expected_ptr, expected_len) =
-                    self.intern(expected.to_string().as_bytes());
+                let (expected_ptr, expected_len) = self.intern(expected.to_string().as_bytes());
                 items.instr(Instruction::I32Const(path_ptr as i32));
                 items.instr(Instruction::I32Const(path_len as i32));
                 items.instr(Instruction::I32Const(expected_ptr as i32));
@@ -293,11 +302,7 @@ fn depth(block_index: usize, target: u32) -> u32 {
 /// (including payloads that legitimately use a `"$ref"` key) can never be
 /// mistaken for a reference. `refs` collects the referenced value ids in walk
 /// order, so slot `k` corresponds to `refs[k]` on the guest side.
-fn walk_template(
-    template: &ValueTemplate,
-    refs: &mut Vec<ValueId>,
-    json: &mut serde_json::Value,
-) {
+fn walk_template(template: &ValueTemplate, refs: &mut Vec<ValueId>, json: &mut serde_json::Value) {
     match template {
         ValueTemplate::Ref { id } => {
             *json = serde_json::json!({ "r": refs.len() });

@@ -68,17 +68,31 @@ pub fn synthesize(runs: &[LiftedTrace]) -> Result<SynthesisOutput, MinerError> {
         let args_template = build_value(&templates, &triggers, &mut synth)?;
         let server = first.steps[k].server.clone();
         let tool = first.steps[k].tool.clone();
-        let id = synth.push(IrOp::CallTool { server, tool, args_template });
+        let id = synth.push(IrOp::CallTool {
+            server,
+            tool,
+            args_template,
+        });
         synth.call_ids.push(id);
     }
 
     let return_value = *synth.call_ids.last().ok_or(MinerError::InconsistentShape)?;
-    synth.push(IrOp::Return { value: return_value });
+    synth.push(IrOp::Return {
+        value: return_value,
+    });
 
-    let function = Function { blocks: vec![Block { ops: std::mem::take(&mut synth.ops) }] };
-    skillc_ir::validate(&function).map_err(|error| MinerError::InvalidFunction(error.to_string()))?;
+    let function = Function {
+        blocks: vec![Block {
+            ops: std::mem::take(&mut synth.ops),
+        }],
+    };
+    skillc_ir::validate(&function)
+        .map_err(|error| MinerError::InvalidFunction(error.to_string()))?;
     let replay_inputs = replay_inputs(&synth.params, runs, &triggers)?;
-    Ok(SynthesisOutput { function, replay_inputs })
+    Ok(SynthesisOutput {
+        function,
+        replay_inputs,
+    })
 }
 
 #[derive(Default)]
@@ -126,9 +140,18 @@ impl Synth {
         if let Some(&id) = self.extracts.get(&(step, path.to_owned())) {
             return Ok(id);
         }
-        let source = *self.call_ids.get(step).ok_or(MinerError::InconsistentShape)?;
-        let id = self.push(IrOp::JsonExtract { source, path: path.to_owned() });
-        let output = self.outputs.get(step).ok_or(MinerError::InconsistentShape)?;
+        let source = *self
+            .call_ids
+            .get(step)
+            .ok_or(MinerError::InconsistentShape)?;
+        let id = self.push(IrOp::JsonExtract {
+            source,
+            path: path.to_owned(),
+        });
+        let output = self
+            .outputs
+            .get(step)
+            .ok_or(MinerError::InconsistentShape)?;
         let schema = json_schema(json_get(output, path).ok_or(MinerError::InconsistentShape)?);
         self.push(IrOp::Guard {
             condition: Predicate::JsonIs { source: id, schema },
@@ -185,7 +208,11 @@ fn build_value(
                     _ => return Err(MinerError::InconsistentShape),
                 }
             }
-            Ok(const_or_param(&values, ParamSource::Literals(values.clone()), synth))
+            Ok(const_or_param(
+                &values,
+                ParamSource::Literals(values.clone()),
+                synth,
+            ))
         }
         SymbolicValue::Array(items) => {
             let mut built = Vec::with_capacity(items.len());
@@ -220,9 +247,7 @@ fn nth_of<'a>(
     templates
         .iter()
         .map(|template| match template {
-            SymbolicValue::Array(items) => {
-                items.get(index).ok_or(MinerError::InconsistentShape)
-            }
+            SymbolicValue::Array(items) => items.get(index).ok_or(MinerError::InconsistentShape),
             _ => Err(MinerError::InconsistentShape),
         })
         .collect()
@@ -238,7 +263,9 @@ fn const_or_param(
     if values.iter().all(|value| value == &values[0]) {
         ValueTemplate::Literal(values[0].clone())
     } else {
-        ValueTemplate::Ref { id: synth.param(source, &values[0]) }
+        ValueTemplate::Ref {
+            id: synth.param(source, &values[0]),
+        }
     }
 }
 

@@ -16,7 +16,10 @@ struct Scripted {
 
 impl Scripted {
     fn new(outputs: Vec<Value>) -> Self {
-        Self { outputs: outputs.into(), calls: Vec::new() }
+        Self {
+            outputs: outputs.into(),
+            calls: Vec::new(),
+        }
     }
 }
 
@@ -64,7 +67,13 @@ fn chain_run(title: &str, email: &str, issue_id: i64, row_id: i64, ts: &str) -> 
 fn mined_chain() -> Vec<u8> {
     let mut miner = Miner::default();
     assert!(miner
-        .observe(&chain_run("Fix login A", "alice@acme.com", 401, 9001, "ts-1"))
+        .observe(&chain_run(
+            "Fix login A",
+            "alice@acme.com",
+            401,
+            9001,
+            "ts-1"
+        ))
         .unwrap()
         .is_none());
     assert!(miner
@@ -72,7 +81,13 @@ fn mined_chain() -> Vec<u8> {
         .unwrap()
         .is_none());
     let candidate = miner
-        .observe(&chain_run("Fix login C", "carol@acme.com", 403, 9003, "ts-3"))
+        .observe(&chain_run(
+            "Fix login C",
+            "carol@acme.com",
+            403,
+            9003,
+            "ts-3",
+        ))
         .unwrap()
         .expect("third structurally identical run must promote the hot path");
     compile(&candidate.function).expect("mined skill must compile to wasm")
@@ -86,8 +101,11 @@ fn miner_codegen_runtime_chain_executes_run_4_inputs() {
     let skill = runtime.compile(&wasm).unwrap();
 
     // Run 4: inputs never seen during mining.
-    let params =
-        vec![json!("Fix login D"), json!("dave@acme.com"), json!("issue 404 filed")];
+    let params = vec![
+        json!("Fix login D"),
+        json!("dave@acme.com"),
+        json!("issue 404 filed"),
+    ];
     let executor = Scripted::new(vec![
         json!({ "issue_id": 404, "url": "https://git.example/x/404" }),
         json!({ "row": 9004 }),
@@ -134,7 +152,11 @@ fn schema_drift_deopts_before_downstream_tools() {
     let wasm = mined_chain();
     let runtime = SkillRuntime::new().unwrap();
     let skill = runtime.compile(&wasm).unwrap();
-    let params = vec![json!("Fix login E"), json!("erin@acme.com"), json!("issue 405 filed")];
+    let params = vec![
+        json!("Fix login E"),
+        json!("erin@acme.com"),
+        json!("issue 405 filed"),
+    ];
 
     // The GitHub output drifted: issue_id came back a string, not a number.
     let executor = Scripted::new(vec![
@@ -149,7 +171,11 @@ fn schema_drift_deopts_before_downstream_tools() {
         Ok(ExecutionOutcome::Deopted { ref detail, .. })
             if *detail == "step 0 output at $.issue_id is no longer Number"
     ));
-    assert_eq!(executor.calls.len(), 1, "guard must halt before downstream tools");
+    assert_eq!(
+        executor.calls.len(),
+        1,
+        "guard must halt before downstream tools"
+    );
     assert_eq!(executor.calls[0].0, "github-mcp");
 }
 
@@ -164,8 +190,14 @@ fn multi_block_branching_and_early_return() {
         blocks: vec![
             Block {
                 ops: vec![
-                    IrOp::Param { index: 0, schema: JsonType::Object },
-                    IrOp::JsonExtract { source: ValueId(0), path: "$.mode".into() },
+                    IrOp::Param {
+                        index: 0,
+                        schema: JsonType::Object,
+                    },
+                    IrOp::JsonExtract {
+                        source: ValueId(0),
+                        path: "$.mode".into(),
+                    },
                     IrOp::Branch {
                         condition: Predicate::JsonEq {
                             source: ValueId(1),
@@ -209,7 +241,10 @@ fn multi_block_branching_and_early_return() {
         outcome,
         Ok(ExecutionOutcome::Completed { ref result, .. }) if *result == json!({ "ok": "quick" })
     ));
-    assert_eq!(fast.calls, vec![("fast-mcp".into(), "quick".into(), json!({}))]);
+    assert_eq!(
+        fast.calls,
+        vec![("fast-mcp".into(), "quick".into(), json!({}))]
+    );
 
     let slow = Scripted::new(vec![json!({ "ok": "thorough" })]);
     let (outcome, slow) = runtime.execute(&skill, &[json!({ "mode": "slow" })], slow);
@@ -217,7 +252,10 @@ fn multi_block_branching_and_early_return() {
         outcome,
         Ok(ExecutionOutcome::Completed { ref result, .. }) if *result == json!({ "ok": "thorough" })
     ));
-    assert_eq!(slow.calls, vec![("slow-mcp".into(), "thorough".into(), json!({}))]);
+    assert_eq!(
+        slow.calls,
+        vec![("slow-mcp".into(), "thorough".into(), json!({}))]
+    );
 }
 
 /// A one-unit fuel budget exhausts before any tool runs.
@@ -237,12 +275,18 @@ fn fuel_exhaustion_is_reported_cleanly() {
 #[test]
 fn tool_allowlist_rejection_blocks_executor() {
     let wasm = mined_chain();
-    let runtime =
-        SkillRuntime::new().unwrap().allow_tool("github-mcp", "create_issue");
+    let runtime = SkillRuntime::new()
+        .unwrap()
+        .allow_tool("github-mcp", "create_issue");
     let skill = runtime.compile(&wasm).unwrap();
-    let params = vec![json!("Fix login F"), json!("frank@acme.com"), json!("issue 406 filed")];
-    let executor =
-        Scripted::new(vec![json!({ "issue_id": 406, "url": "https://git.example/x/406" })]);
+    let params = vec![
+        json!("Fix login F"),
+        json!("frank@acme.com"),
+        json!("issue 406 filed"),
+    ];
+    let executor = Scripted::new(vec![
+        json!({ "issue_id": 406, "url": "https://git.example/x/406" }),
+    ]);
 
     let (error, executor) = runtime.execute(&skill, &params, executor);
     assert_eq!(
@@ -252,7 +296,11 @@ fn tool_allowlist_rejection_blocks_executor() {
             tool: "insert_row".into(),
         }
     );
-    assert_eq!(executor.calls.len(), 1, "blocked call must never reach the executor");
+    assert_eq!(
+        executor.calls.len(),
+        1,
+        "blocked call must never reach the executor"
+    );
     assert_eq!(executor.calls[0].0, "github-mcp");
 }
 
@@ -262,10 +310,16 @@ fn tool_allowlist_rejection_blocks_executor() {
 fn unknown_import_is_rejected_at_instantiation() {
     let mut module = wasm_encoder::Module::new();
     let mut types = wasm_encoder::TypeSection::new();
-    types.ty().function(vec![], vec![wasm_encoder::ValType::I32]);
+    types
+        .ty()
+        .function(vec![], vec![wasm_encoder::ValType::I32]);
     module.section(&types);
     let mut imports = wasm_encoder::ImportSection::new();
-    imports.import("env", "not_in_the_abi", wasm_encoder::EntityType::Function(0));
+    imports.import(
+        "env",
+        "not_in_the_abi",
+        wasm_encoder::EntityType::Function(0),
+    );
     module.section(&imports);
     let mut functions = wasm_encoder::FunctionSection::new();
     functions.function(0); // type 0: the local `run` body
@@ -335,8 +389,14 @@ fn json_extract_resolves_escaped_keys() {
     let function = Function {
         blocks: vec![Block {
             ops: vec![
-                IrOp::Param { index: 0, schema: JsonType::Object },
-                IrOp::JsonExtract { source: ValueId(0), path: "$[\"a.b\"]".into() },
+                IrOp::Param {
+                    index: 0,
+                    schema: JsonType::Object,
+                },
+                IrOp::JsonExtract {
+                    source: ValueId(0),
+                    path: "$[\"a.b\"]".into(),
+                },
                 IrOp::Return { value: ValueId(1) },
             ],
         }],

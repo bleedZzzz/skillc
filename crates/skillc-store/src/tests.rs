@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use skillc_ir::{Block, Function, IrOp, ValueId};
 use skillc_miner::{Miner, MinerConfig, PromotedCandidate, ToolCall, Trace};
 use skillc_runtime::{ExecutionOutcome, SkillRuntime, ToolError, ToolExecutor};
-use skillc_verify::{VerifiedSkill, VerifyConfig, verify};
+use skillc_verify::{verify, VerifiedSkill, VerifyConfig};
 use std::collections::{BTreeSet, VecDeque};
 
 /// Executor for the post-reload run-4 smoke test: serves canned outputs.
@@ -17,7 +17,9 @@ struct Scripted {
 
 impl Scripted {
     fn new(outputs: Vec<Value>) -> Self {
-        Self { outputs: outputs.into() }
+        Self {
+            outputs: outputs.into(),
+        }
     }
 }
 
@@ -63,15 +65,33 @@ fn chain_run(title: &str, email: &str, issue_id: Value, row_id: i64, ts: &str) -
 fn mined_candidate() -> PromotedCandidate {
     let mut miner = Miner::new(MinerConfig::default());
     assert!(miner
-        .observe(&chain_run("Fix login A", "alice@acme.com", json!(401), 9001, "ts-1"))
+        .observe(&chain_run(
+            "Fix login A",
+            "alice@acme.com",
+            json!(401),
+            9001,
+            "ts-1"
+        ))
         .unwrap()
         .is_none());
     assert!(miner
-        .observe(&chain_run("Fix login B", "bob@acme.com", json!(402), 9002, "ts-2"))
+        .observe(&chain_run(
+            "Fix login B",
+            "bob@acme.com",
+            json!(402),
+            9002,
+            "ts-2"
+        ))
         .unwrap()
         .is_none());
     miner
-        .observe(&chain_run("Fix login C", "carol@acme.com", json!(403), 9003, "ts-3"))
+        .observe(&chain_run(
+            "Fix login C",
+            "carol@acme.com",
+            json!(403),
+            9003,
+            "ts-3",
+        ))
         .unwrap()
         .expect("third structurally identical run must promote the hot path")
 }
@@ -85,7 +105,9 @@ fn fake_skill(seed: &[u8]) -> VerifiedSkill {
         wasm_hash: blake3::hash(&wasm_bytes),
         wasm_bytes,
         function: Function {
-            blocks: vec![Block { ops: vec![IrOp::Return { value: ValueId(0) }] }],
+            blocks: vec![Block {
+                ops: vec![IrOp::Return { value: ValueId(0) }],
+            }],
         },
         allowed_tools: BTreeSet::from([("github-mcp".to_owned(), "create_issue".to_owned())]),
         verified_runs: 1,
@@ -106,7 +128,9 @@ fn end_to_end_miner_verify_store_reload_runtime() {
     // Persist, then close the database entirely.
     {
         let store = SkillStore::open(&path).unwrap();
-        store.promote_skill(&verified, Some("triage-chain")).unwrap();
+        store
+            .promote_skill(&verified, Some("triage-chain"))
+            .unwrap();
     }
 
     // Reopen from disk and reload the skill.
@@ -127,7 +151,11 @@ fn end_to_end_miner_verify_store_reload_runtime() {
         runtime = runtime.allow_tool(server.as_str(), tool.as_str());
     }
     let skill = runtime.compile(&record.wasm_bytes).unwrap();
-    let params = vec![json!("Fix login D"), json!("dave@acme.com"), json!("issue 404 filed")];
+    let params = vec![
+        json!("Fix login D"),
+        json!("dave@acme.com"),
+        json!("issue 404 filed"),
+    ];
     let executor = Scripted::new(vec![
         json!({ "issue_id": 404, "url": "https://git.example/x/404" }),
         json!({ "row": 9004 }),
@@ -152,9 +180,12 @@ fn tampered_wasm_bytes_fail_closed_on_load() {
     let txn = store.db.begin_write().unwrap();
     {
         let mut table = txn.open_table(SKILLS).unwrap();
-        let mut record: SkillRecord = decode(table.get(key.as_str()).unwrap().unwrap().value()).unwrap();
+        let mut record: SkillRecord =
+            decode(table.get(key.as_str()).unwrap().unwrap().value()).unwrap();
         record.wasm_bytes[0] ^= 0xFF;
-        table.insert(key.as_str(), encode(&record).as_slice()).unwrap();
+        table
+            .insert(key.as_str(), encode(&record).as_slice())
+            .unwrap();
     }
     txn.commit().unwrap();
 
@@ -172,8 +203,14 @@ fn promote_refuses_wasm_hash_mismatch() {
     let mut skill = fake_skill(b"honest");
     skill.wasm_hash = blake3::hash(b"other-bytes");
     let error = store.promote_skill(&skill, None).unwrap_err();
-    assert!(matches!(error, StoreError::HashMismatch { .. }), "got {error:?}");
-    assert!(store.list_skills().unwrap().is_empty(), "nothing was written");
+    assert!(
+        matches!(error, StoreError::HashMismatch { .. }),
+        "got {error:?}"
+    );
+    assert!(
+        store.list_skills().unwrap().is_empty(),
+        "nothing was written"
+    );
 }
 
 #[test]
@@ -216,7 +253,10 @@ fn record_execution_counts_hits_deopts_and_rejects_unknown() {
     assert!(record.last_used_unix.unwrap() >= record.promoted_at_unix);
 
     let unknown = blake3::hash(b"unknown").to_hex();
-    assert!(matches!(store.record_execution(&unknown, false), Err(StoreError::NotFound)));
+    assert!(matches!(
+        store.record_execution(&unknown, false),
+        Err(StoreError::NotFound)
+    ));
 }
 
 #[test]
@@ -229,19 +269,32 @@ fn list_summaries_and_revoke() {
 
     let summaries = store.list_skills().unwrap();
     assert_eq!(summaries.len(), 2);
-    let summary =
-        summaries.iter().find(|summary| summary.name.as_deref() == Some("alpha")).unwrap();
-    assert_eq!(summary.structural_hash, alpha.structural_hash.to_hex().as_str());
+    let summary = summaries
+        .iter()
+        .find(|summary| summary.name.as_deref() == Some("alpha"))
+        .unwrap();
+    assert_eq!(
+        summary.structural_hash,
+        alpha.structural_hash.to_hex().as_str()
+    );
     assert_eq!(summary.allowed_tools, alpha.allowed_tools);
     assert_eq!(summary.verified_runs, 1);
     assert_eq!((summary.hit_count, summary.deopt_count), (0, 0));
     assert!(summary.last_used_unix.is_none());
 
     let hash = alpha.structural_hash.to_hex().to_string();
-    store.append_trace(&hash, &chain_run("Fix login Z", "zoe@acme.com", json!(409), 9009, "ts-z")).unwrap();
+    store
+        .append_trace(
+            &hash,
+            &chain_run("Fix login Z", "zoe@acme.com", json!(409), 9009, "ts-z"),
+        )
+        .unwrap();
     store.revoke_skill(&hash).unwrap();
     assert!(matches!(store.load_skill(&hash), Err(StoreError::NotFound)));
-    assert!(matches!(store.revoke_skill(&hash), Err(StoreError::NotFound)));
+    assert!(matches!(
+        store.revoke_skill(&hash),
+        Err(StoreError::NotFound)
+    ));
     assert_eq!(store.list_skills().unwrap().len(), 1);
     // M-1: the trace log is purged together with the revoked skill.
     assert!(store.list_traces(&hash, 10).unwrap().is_empty());
@@ -267,11 +320,20 @@ fn trace_log_is_capped_per_hash() {
         };
         store.append_trace(&hash, &trace).unwrap();
     }
-    let all = store.list_traces(&hash, super::MAX_TRACES_PER_SKILL * 2).unwrap();
-    assert_eq!(all.len(), super::MAX_TRACES_PER_SKILL, "log length is capped");
+    let all = store
+        .list_traces(&hash, super::MAX_TRACES_PER_SKILL * 2)
+        .unwrap();
+    assert_eq!(
+        all.len(),
+        super::MAX_TRACES_PER_SKILL,
+        "log length is capped"
+    );
     // The *newest* records survive; the oldest five were dropped.
     assert_eq!(all[0].trace.trigger, json!({ "n": 5 }));
-    assert_eq!(all.last().unwrap().trace.trigger, json!({ "n": super::MAX_TRACES_PER_SKILL as u32 + 4 }));
+    assert_eq!(
+        all.last().unwrap().trace.trigger,
+        json!({ "n": super::MAX_TRACES_PER_SKILL as u32 + 4 })
+    );
     // A different hash's log is unaffected.
     let other = blake3::hash(b"other").to_hex().to_string();
     assert!(store.list_traces(&other, 5).unwrap().is_empty());
@@ -316,10 +378,16 @@ fn traces_append_and_query_with_limit() {
 #[test]
 fn malformed_hashes_are_rejected_cleanly() {
     let (_dir, store) = SkillStore::ephemeral();
-    assert!(matches!(store.load_skill("not-a-hash"), Err(StoreError::InvalidHash(_))));
+    assert!(matches!(
+        store.load_skill("not-a-hash"),
+        Err(StoreError::InvalidHash(_))
+    ));
     assert!(matches!(
         store.record_execution("nope", false),
         Err(StoreError::InvalidHash(_))
     ));
-    assert!(matches!(store.list_traces("nope", 1), Err(StoreError::InvalidHash(_))));
+    assert!(matches!(
+        store.list_traces("nope", 1),
+        Err(StoreError::InvalidHash(_))
+    ));
 }

@@ -4,11 +4,15 @@
 #![forbid(unsafe_code)]
 
 use clap::{Parser, Subcommand};
-use skillc_cli::{demo, list_skills, inspect_skill, open_store, revoke_skill, wrap, DEFAULT_DB};
+use skillc_cli::{demo, inspect_skill, list_skills, open_store, revoke_skill, wrap, DEFAULT_DB};
 use std::path::PathBuf;
 
 #[derive(Parser)]
-#[command(name = "skillc", version, about = "Trace-JIT compiler for MCP agent tool trajectories")]
+#[command(
+    name = "skillc",
+    version,
+    about = "Trace-JIT compiler for MCP agent tool trajectories"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -65,7 +69,11 @@ async fn main() {
 async fn dispatch(cli: Cli) -> Result<(), String> {
     match cli.command {
         Command::Demo => println!("{}", demo::run().await?),
-        Command::Wrap { servers, db, idle_ms } => {
+        Command::Wrap {
+            servers,
+            db,
+            idle_ms,
+        } => {
             let specs = servers
                 .iter()
                 .map(|spec| wrap::parse_server_spec(spec))

@@ -2,8 +2,8 @@
 //! 3-step GitHub → Postgres → Slack chain.
 
 use crate::compile;
-use skillc_miner::{Miner, ToolCall, Trace};
 use serde_json::json;
+use skillc_miner::{Miner, ToolCall, Trace};
 
 fn chain_run(title: &str, email: &str, issue_id: i64, row_id: i64, ts: &str) -> Trace {
     Trace {
@@ -39,7 +39,13 @@ fn mined_hot_path_compiles_to_valid_wasm() {
     let mut miner = Miner::default();
     assert_eq!(
         miner
-            .observe(&chain_run("Fix login A", "alice@acme.com", 401, 9001, "ts-1"))
+            .observe(&chain_run(
+                "Fix login A",
+                "alice@acme.com",
+                401,
+                9001,
+                "ts-1"
+            ))
             .unwrap(),
         None
     );
@@ -50,7 +56,13 @@ fn mined_hot_path_compiles_to_valid_wasm() {
         None
     );
     let candidate = miner
-        .observe(&chain_run("Fix login C", "carol@acme.com", 403, 9003, "ts-3"))
+        .observe(&chain_run(
+            "Fix login C",
+            "carol@acme.com",
+            403,
+            9003,
+            "ts-3",
+        ))
         .unwrap()
         .expect("third identical run must synthesize");
 
@@ -64,8 +76,7 @@ fn mined_hot_path_compiles_to_valid_wasm() {
         .any(|op| matches!(op, skillc_ir::IrOp::CallTool { .. })));
     assert_eq!(
         candidate.replay_inputs[0].len(),
-        function
-            .blocks[0]
+        function.blocks[0]
             .ops
             .iter()
             .filter(|op| matches!(op, skillc_ir::IrOp::Param { .. }))

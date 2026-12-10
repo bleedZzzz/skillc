@@ -47,7 +47,10 @@ pub fn parse_server_spec(spec: &str) -> Result<ServerSpec, String> {
     if command.is_empty() {
         return Err(format!("invalid --server spec '{spec}': empty command"));
     }
-    Ok(ServerSpec { name: name.to_owned(), command })
+    Ok(ServerSpec {
+        name: name.to_owned(),
+        command,
+    })
 }
 
 /// Spawn every upstream, build the proxy over `db`, and serve MCP JSON-RPC
@@ -69,8 +72,10 @@ pub async fn run(servers: &[ServerSpec], db: &Path, idle_ms: Option<u64>) -> Res
             .map_err(|error| format!("cannot spawn upstream {}: {error}", spec.name))?;
         upstreams.insert(spec.name.clone(), Arc::new(upstream));
     }
-    let config =
-        ProxyConfig { idle_after: idle_ms.map(Duration::from_millis), ..ProxyConfig::default() };
+    let config = ProxyConfig {
+        idle_after: idle_ms.map(Duration::from_millis),
+        ..ProxyConfig::default()
+    };
     let proxy = Arc::new(
         Proxy::new(Arc::new(store), upstreams, config).map_err(|error| error.to_string())?,
     );
@@ -80,7 +85,9 @@ pub async fn run(servers: &[ServerSpec], db: &Path, idle_ms: Option<u64>) -> Res
         db.display()
     );
     eprintln!("skillc wrap: serving MCP JSON-RPC on stdin/stdout (Ctrl+C to stop)");
-    serve_stdio(proxy).await.map_err(|error| format!("stdio serve failed: {error}"))
+    serve_stdio(proxy)
+        .await
+        .map_err(|error| format!("stdio serve failed: {error}"))
 }
 
 #[cfg(test)]
@@ -92,7 +99,13 @@ mod tests {
     /// parse.
     #[test]
     fn reserved_or_ambiguous_server_names_are_rejected() {
-        for spec in ["SKILLC:foo", "skillc:foo", "SkillC:foo", "skillc__x:foo", "we__ird:foo"] {
+        for spec in [
+            "SKILLC:foo",
+            "skillc:foo",
+            "SkillC:foo",
+            "skillc__x:foo",
+            "we__ird:foo",
+        ] {
             let error = parse_server_spec(spec).expect_err("must be rejected");
             assert!(error.contains("reserved"), "{spec}: {error}");
         }

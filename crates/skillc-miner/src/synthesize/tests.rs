@@ -2,8 +2,10 @@
 //! ambiguous-value guards.
 
 use crate::*;
-use skillc_ir::{json_get, validate, DeoptReason, IrOp, JsonType, Predicate, ValueId, ValueTemplate};
 use serde_json::json;
+use skillc_ir::{
+    json_get, validate, DeoptReason, IrOp, JsonType, Predicate, ValueId, ValueTemplate,
+};
 use std::collections::BTreeMap;
 
 /// GitHub -> Postgres -> Slack chain with varying ids/emails across runs.
@@ -53,7 +55,13 @@ fn three_run_chain_synthesizes_a_valid_parameterized_function() {
     let mut miner = Miner::default();
     assert_eq!(
         miner
-            .observe(&chain_run("Fix login A", "alice@acme.com", 401, 9001, "ts-1"))
+            .observe(&chain_run(
+                "Fix login A",
+                "alice@acme.com",
+                401,
+                9001,
+                "ts-1"
+            ))
             .unwrap(),
         None
     );
@@ -64,7 +72,13 @@ fn three_run_chain_synthesizes_a_valid_parameterized_function() {
         None
     );
     let candidate = miner
-        .observe(&chain_run("Fix login C", "carol@acme.com", 403, 9003, "ts-3"))
+        .observe(&chain_run(
+            "Fix login C",
+            "carol@acme.com",
+            403,
+            9003,
+            "ts-3",
+        ))
         .unwrap()
         .expect("third identical run must synthesize");
     let function = &candidate.function;
@@ -76,40 +90,82 @@ fn three_run_chain_synthesizes_a_valid_parameterized_function() {
     // per step, return of the last step's output.
     let ops = &function.blocks[0].ops;
     assert_eq!(ops.len(), 9);
-    assert_eq!(ops[0], IrOp::Param { index: 0, schema: JsonType::String });
-    assert_eq!(ops[1], IrOp::CallTool {
-        server: "github-mcp".into(),
-        tool: "create_issue".into(),
-        args_template: object(&[
-            ("labels", ValueTemplate::Array(vec![ValueTemplate::Literal("bug".into())])),
-            ("title", ValueTemplate::Ref { id: ValueId(0) }),
-        ]),
-    });
-    assert_eq!(ops[2], IrOp::Param { index: 1, schema: JsonType::String });
-    assert_eq!(ops[3], IrOp::JsonExtract { source: ValueId(1), path: "$.issue_id".into() });
-    assert_eq!(ops[4], IrOp::Guard {
-        condition: Predicate::JsonIs { source: ValueId(3), schema: JsonType::Number },
-        on_fail: DeoptReason::PredicateFailed {
-            detail: "step 0 output at $.issue_id is no longer Number".into(),
-        },
-    });
-    assert_eq!(ops[5], IrOp::CallTool {
-        server: "postgres-mcp".into(),
-        tool: "insert_row".into(),
-        args_template: object(&[
-            ("author", ValueTemplate::Ref { id: ValueId(2) }),
-            ("issue_id", ValueTemplate::Ref { id: ValueId(3) }),
-        ]),
-    });
-    assert_eq!(ops[6], IrOp::Param { index: 2, schema: JsonType::String });
-    assert_eq!(ops[7], IrOp::CallTool {
-        server: "slack-mcp".into(),
-        tool: "post_message".into(),
-        args_template: object(&[
-            ("channel", ValueTemplate::Literal("#deploys".into())),
-            ("text", ValueTemplate::Ref { id: ValueId(6) }),
-        ]),
-    });
+    assert_eq!(
+        ops[0],
+        IrOp::Param {
+            index: 0,
+            schema: JsonType::String
+        }
+    );
+    assert_eq!(
+        ops[1],
+        IrOp::CallTool {
+            server: "github-mcp".into(),
+            tool: "create_issue".into(),
+            args_template: object(&[
+                (
+                    "labels",
+                    ValueTemplate::Array(vec![ValueTemplate::Literal("bug".into())])
+                ),
+                ("title", ValueTemplate::Ref { id: ValueId(0) }),
+            ]),
+        }
+    );
+    assert_eq!(
+        ops[2],
+        IrOp::Param {
+            index: 1,
+            schema: JsonType::String
+        }
+    );
+    assert_eq!(
+        ops[3],
+        IrOp::JsonExtract {
+            source: ValueId(1),
+            path: "$.issue_id".into()
+        }
+    );
+    assert_eq!(
+        ops[4],
+        IrOp::Guard {
+            condition: Predicate::JsonIs {
+                source: ValueId(3),
+                schema: JsonType::Number
+            },
+            on_fail: DeoptReason::PredicateFailed {
+                detail: "step 0 output at $.issue_id is no longer Number".into(),
+            },
+        }
+    );
+    assert_eq!(
+        ops[5],
+        IrOp::CallTool {
+            server: "postgres-mcp".into(),
+            tool: "insert_row".into(),
+            args_template: object(&[
+                ("author", ValueTemplate::Ref { id: ValueId(2) }),
+                ("issue_id", ValueTemplate::Ref { id: ValueId(3) }),
+            ]),
+        }
+    );
+    assert_eq!(
+        ops[6],
+        IrOp::Param {
+            index: 2,
+            schema: JsonType::String
+        }
+    );
+    assert_eq!(
+        ops[7],
+        IrOp::CallTool {
+            server: "slack-mcp".into(),
+            tool: "post_message".into(),
+            args_template: object(&[
+                ("channel", ValueTemplate::Literal("#deploys".into())),
+                ("text", ValueTemplate::Ref { id: ValueId(6) }),
+            ]),
+        }
+    );
     assert_eq!(ops[8], IrOp::Return { value: ValueId(7) });
 
     // Replay handoff: one argument list per recorded trace, indexed by param.
@@ -117,11 +173,19 @@ fn three_run_chain_synthesizes_a_valid_parameterized_function() {
     assert_eq!(candidate.replay_inputs.len(), 3);
     assert_eq!(
         candidate.replay_inputs[0],
-        vec![json!("Fix login A"), json!("alice@acme.com"), json!("issue 401 filed")]
+        vec![
+            json!("Fix login A"),
+            json!("alice@acme.com"),
+            json!("issue 401 filed")
+        ]
     );
     assert_eq!(
         candidate.replay_inputs[2],
-        vec![json!("Fix login C"), json!("carol@acme.com"), json!("issue 403 filed")]
+        vec![
+            json!("Fix login C"),
+            json!("carol@acme.com"),
+            json!("issue 403 filed")
+        ]
     );
 }
 
@@ -161,19 +225,34 @@ fn reused_trigger_field_emits_one_deduplicated_param() {
         .iter()
         .filter(|op| matches!(op, IrOp::Param { .. }))
         .count();
-    assert_eq!(param_count, 1, "one trigger field reused by two steps is one param");
+    assert_eq!(
+        param_count, 1,
+        "one trigger field reused by two steps is one param"
+    );
     assert_eq!(ops.len(), 4);
-    assert_eq!(ops[0], IrOp::Param { index: 0, schema: JsonType::String });
-    assert_eq!(ops[1], IrOp::CallTool {
-        server: "s".into(),
-        tool: "one".into(),
-        args_template: object(&[("from", ValueTemplate::Ref { id: ValueId(0) })]),
-    });
-    assert_eq!(ops[2], IrOp::CallTool {
-        server: "s".into(),
-        tool: "two".into(),
-        args_template: object(&[("cc", ValueTemplate::Ref { id: ValueId(0) })]),
-    });
+    assert_eq!(
+        ops[0],
+        IrOp::Param {
+            index: 0,
+            schema: JsonType::String
+        }
+    );
+    assert_eq!(
+        ops[1],
+        IrOp::CallTool {
+            server: "s".into(),
+            tool: "one".into(),
+            args_template: object(&[("from", ValueTemplate::Ref { id: ValueId(0) })]),
+        }
+    );
+    assert_eq!(
+        ops[2],
+        IrOp::CallTool {
+            server: "s".into(),
+            tool: "two".into(),
+            args_template: object(&[("cc", ValueTemplate::Ref { id: ValueId(0) })]),
+        }
+    );
     assert_eq!(ops[3], IrOp::Return { value: ValueId(2) });
 
     assert_eq!(
@@ -267,10 +346,15 @@ fn ambiguous_values_are_never_linked() {
     let function = &candidate.function;
 
     let ops = &function.blocks[0].ops;
-    assert_eq!(ops.len(), 3, "two call tools plus return, no params/extracts");
-    assert!(ops
-        .iter()
-        .all(|op| !matches!(op, IrOp::JsonExtract { .. } | IrOp::Param { .. } | IrOp::Guard { .. })));
+    assert_eq!(
+        ops.len(),
+        3,
+        "two call tools plus return, no params/extracts"
+    );
+    assert!(ops.iter().all(|op| !matches!(
+        op,
+        IrOp::JsonExtract { .. } | IrOp::Param { .. } | IrOp::Guard { .. }
+    )));
     let expected_args = || {
         object(&[
             ("count", ValueTemplate::Literal(json!(1))),
@@ -278,16 +362,22 @@ fn ambiguous_values_are_never_linked() {
             ("tag", ValueTemplate::Literal(json!("hi"))),
         ])
     };
-    assert_eq!(ops[0], IrOp::CallTool {
-        server: "s".into(),
-        tool: "one".into(),
-        args_template: expected_args(),
-    });
-    assert_eq!(ops[1], IrOp::CallTool {
-        server: "s".into(),
-        tool: "two".into(),
-        args_template: expected_args(),
-    });
+    assert_eq!(
+        ops[0],
+        IrOp::CallTool {
+            server: "s".into(),
+            tool: "one".into(),
+            args_template: expected_args(),
+        }
+    );
+    assert_eq!(
+        ops[1],
+        IrOp::CallTool {
+            server: "s".into(),
+            tool: "two".into(),
+            args_template: expected_args(),
+        }
+    );
     assert_eq!(ops[2], IrOp::Return { value: ValueId(1) });
 }
 

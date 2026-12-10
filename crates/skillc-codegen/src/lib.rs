@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! In-memory WebAssembly compiler for `skillc` SSA workflow IR.
 //!
 //! [`compile`] turns a validated [`skillc_ir::Function`] into raw `.wasm`
@@ -17,9 +19,9 @@ mod emit;
 use emit::Lowering;
 use skillc_ir::Function;
 use wasm_encoder::{
-    CodeSection, ConstExpr, DataSection, EntityType, ExportKind, ExportSection, Function as
-    WasmFunction, FunctionSection, ImportSection, MemorySection, MemoryType, Module, TypeSection,
-    ValType,
+    CodeSection, ConstExpr, DataSection, EntityType, ExportKind, ExportSection,
+    Function as WasmFunction, FunctionSection, ImportSection, MemorySection, MemoryType, Module,
+    TypeSection, ValType,
 };
 
 /// WebAssembly page size (64 KiB); memory minimums are whole pages.
@@ -58,7 +60,9 @@ fn assemble(lowering: Lowering) -> Vec<u8> {
 
     // Types: one per import (fixed order), then the `run` signature.
     let mut types = TypeSection::new();
-    for (param_count, has_result) in abi::IMPORTS.iter().map(|(_, count, result)| (*count, *result))
+    for (param_count, has_result) in abi::IMPORTS
+        .iter()
+        .map(|(_, count, result)| (*count, *result))
     {
         let (params, results) = abi::signature(param_count, has_result);
         types.ty().function(params, results);

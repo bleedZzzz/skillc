@@ -6,11 +6,11 @@
 use serde_json::Value;
 use std::collections::HashMap;
 use std::future::Future;
+use std::io;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use std::io;
 use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout};
 use tokio::sync::oneshot;
@@ -74,7 +74,8 @@ pub trait UpstreamServer: Send + Sync + 'static {
 pub const MAX_UPSTREAM_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 /// Waiting callers of one in-flight upstream request, keyed by request id.
-type PendingMap = Arc<std::sync::Mutex<HashMap<i64, oneshot::Sender<Result<Value, UpstreamError>>>>>;
+type PendingMap =
+    Arc<std::sync::Mutex<HashMap<i64, oneshot::Sender<Result<Value, UpstreamError>>>>>;
 
 /// A real upstream MCP server running as a child process, spoken to over its
 /// stdin/stdout with newline-delimited JSON-RPC 2.0.
@@ -114,15 +115,21 @@ impl StdioUpstream {
         command.stdin(std::process::Stdio::piped());
         command.stdout(std::process::Stdio::piped());
         let mut child = command.spawn()?;
-        let stdin = child.stdin.take().ok_or_else(|| {
-            io::Error::other("child stdin was not piped")
-        })?;
-        let stdout: ChildStdout = child.stdout.take().ok_or_else(|| {
-            io::Error::other("child stdout was not piped")
-        })?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| io::Error::other("child stdin was not piped"))?;
+        let stdout: ChildStdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| io::Error::other("child stdout was not piped"))?;
 
         let pending: PendingMap = Arc::new(Mutex::new(HashMap::new()));
-        tokio::spawn(read_loop(BufReader::new(stdout), Arc::clone(&pending), MAX_UPSTREAM_FRAME_BYTES));
+        tokio::spawn(read_loop(
+            BufReader::new(stdout),
+            Arc::clone(&pending),
+            MAX_UPSTREAM_FRAME_BYTES,
+        ));
 
         let upstream = Self {
             stdin: tokio::sync::Mutex::new(stdin),
@@ -131,8 +138,14 @@ impl StdioUpstream {
             request_timeout,
             _child: KillOnDrop(child),
         };
-        upstream.request("initialize", mcp_initialize_params()).await.map_err(io_error)?;
-        upstream.notify("notifications/initialized").await.map_err(io_error)?;
+        upstream
+            .request("initialize", mcp_initialize_params())
+            .await
+            .map_err(io_error)?;
+        upstream
+            .notify("notifications/initialized")
+            .await
+            .map_err(io_error)?;
         Ok(upstream)
     }
 
@@ -194,11 +207,8 @@ fn mcp_initialize_params() -> Value {
 /// violated the memory cap, so no further output is trusted; pending callers
 /// resolve through their request timeouts instead of being handed unbounded
 /// data.
-async fn read_loop<R>(
-    mut reader: R,
-    pending: PendingMap,
-    max_frame_bytes: usize,
-) where
+async fn read_loop<R>(mut reader: R, pending: PendingMap, max_frame_bytes: usize)
+where
     R: tokio::io::AsyncBufRead + Unpin + Send,
 {
     loop {
@@ -332,6 +342,9 @@ mod tests {
 
         read_loop(data, Arc::clone(&pending), MAX_UPSTREAM_FRAME_BYTES).await;
 
-        assert_eq!(rx.await.expect("caller notified").expect("rpc result"), serde_json::json!(42));
+        assert_eq!(
+            rx.await.expect("caller notified").expect("rpc result"),
+            serde_json::json!(42)
+        );
     }
 }

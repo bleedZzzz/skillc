@@ -247,11 +247,14 @@ fn template_deserialization_canonicalizes_objects() {
     assert_eq!(
         t,
         ValueTemplate::Object(
-            [("a".into(), ValueTemplate::Array(vec![
-                ValueTemplate::Literal(serde_json::json!(1)),
-                ValueTemplate::Literal(serde_json::json!("x")),
-                ValueTemplate::Literal(serde_json::Value::Null),
-            ]))]
+            [(
+                "a".into(),
+                ValueTemplate::Array(vec![
+                    ValueTemplate::Literal(serde_json::json!(1)),
+                    ValueTemplate::Literal(serde_json::json!("x")),
+                    ValueTemplate::Literal(serde_json::Value::Null),
+                ])
+            )]
             .into_iter()
             .collect()
         )
@@ -265,12 +268,9 @@ fn template_deserialization_canonicalizes_objects() {
             [(
                 "$ref".into(),
                 ValueTemplate::Object(
-                    [(
-                        "deep".into(),
-                        ValueTemplate::Literal(serde_json::json!(1)),
-                    )]
-                    .into_iter()
-                    .collect(),
+                    [("deep".into(), ValueTemplate::Literal(serde_json::json!(1)),)]
+                        .into_iter()
+                        .collect(),
                 ),
             )]
             .into_iter()

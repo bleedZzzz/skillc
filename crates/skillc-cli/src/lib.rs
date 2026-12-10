@@ -57,7 +57,11 @@ pub fn resolve_hash(store: &SkillStore, input: &str) -> Result<String, String> {
         _ => Err(format!(
             "ambiguous prefix '{input}' matches {} skills: {}",
             matches.len(),
-            matches.iter().map(|hash| short_hash(hash)).collect::<Vec<_>>().join(", ")
+            matches
+                .iter()
+                .map(|hash| short_hash(hash))
+                .collect::<Vec<_>>()
+                .join(", ")
         )),
     }
 }
@@ -112,7 +116,9 @@ pub fn inspect_skill(store: &SkillStore, input: &str) -> Result<String, String> 
 pub fn revoke_skill(store: &SkillStore, input: &str) -> Result<String, String> {
     let hash = resolve_hash(store, input)?;
     let name = store.load_skill(&hash).ok().and_then(|record| record.name);
-    store.revoke_skill(&hash).map_err(|error| error.to_string())?;
+    store
+        .revoke_skill(&hash)
+        .map_err(|error| error.to_string())?;
     let named = name.map_or_else(String::new, |name| format!(" ({name})"));
     Ok(format!("revoked skill {}{named}", short_hash(&hash)))
 }
@@ -137,7 +143,10 @@ fn describe_record(hash: &str, record: &SkillRecord, store: &SkillStore) -> Stri
          traces recorded : {traces}\n\
          promoted at     : unix {}\n",
         short_hash(hash),
-        record.name.clone().map_or_else(String::new, |name| format!(" ({name})")),
+        record
+            .name
+            .clone()
+            .map_or_else(String::new, |name| format!(" ({name})")),
         record.wasm_hash,
         record.wasm_bytes.len(),
         describe_tools(&record.allowed_tools),
@@ -174,7 +183,11 @@ fn op_summary(function: &Function) -> String {
         };
         *counts.entry(name).or_default() += 1;
     }
-    counts.iter().map(|(name, count)| format!("{count} {name}")).collect::<Vec<_>>().join(", ")
+    counts
+        .iter()
+        .map(|(name, count)| format!("{count} {name}"))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Left-aligned fixed-width table with two-space gutters.

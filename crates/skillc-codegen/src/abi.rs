@@ -98,6 +98,10 @@ pub fn schema_code(schema: JsonType) -> i32 {
 /// Function type signature for one import: `n` `i32` params, optional `i32`.
 pub fn signature(param_count: usize, has_result: bool) -> (Vec<ValType>, Vec<ValType>) {
     let params = vec![ValType::I32; param_count];
-    let results = if has_result { vec![ValType::I32] } else { Vec::new() };
+    let results = if has_result {
+        vec![ValType::I32]
+    } else {
+        Vec::new()
+    };
     (params, results)
 }

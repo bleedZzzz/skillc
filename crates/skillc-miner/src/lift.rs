@@ -75,9 +75,15 @@ pub fn is_distinguishing(value: &serde_json::Value) -> bool {
 ///   wholesale; only scalars can link.
 pub fn lift(trace: &Trace) -> LiftedTrace {
     let mut sources: Vec<SourceEntry<'_>> = Vec::with_capacity(trace.steps.len() + 1);
-    sources.push(SourceEntry { source: Source::Trigger, json: &trace.trigger });
+    sources.push(SourceEntry {
+        source: Source::Trigger,
+        json: &trace.trigger,
+    });
     for (i, step) in trace.steps.iter().enumerate() {
-        sources.push(SourceEntry { source: Source::Step(i), json: &step.output });
+        sources.push(SourceEntry {
+            source: Source::Step(i),
+            json: &step.output,
+        });
     }
 
     let steps = trace
@@ -93,7 +99,10 @@ pub fn lift(trace: &Trace) -> LiftedTrace {
             output: step.output.clone(),
         })
         .collect();
-    LiftedTrace { trigger: trace.trigger.clone(), steps }
+    LiftedTrace {
+        trigger: trace.trigger.clone(),
+        steps,
+    }
 }
 
 struct SourceEntry<'a> {
@@ -149,15 +158,17 @@ fn find_path(json: &serde_json::Value, needle: &serde_json::Value) -> Option<Str
                     None
                 }
             }),
-            serde_json::Value::Array(items) => items.iter().enumerate().find_map(|(index, value)| {
-                segments.push(PathSegment::Index(index));
-                if walk(value, needle, segments).is_some() {
-                    Some(())
-                } else {
-                    segments.pop();
-                    None
-                }
-            }),
+            serde_json::Value::Array(items) => {
+                items.iter().enumerate().find_map(|(index, value)| {
+                    segments.push(PathSegment::Index(index));
+                    if walk(value, needle, segments).is_some() {
+                        Some(())
+                    } else {
+                        segments.pop();
+                        None
+                    }
+                })
+            }
             leaf if leaf == needle => Some(()),
             _ => None,
         }

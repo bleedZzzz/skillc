@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! Typed SSA workflow IR for `skillc`, the trace-JIT compiler that turns MCP
 //! agent tool trajectories into WebAssembly.
 //!
@@ -137,7 +139,9 @@ impl ValueTemplate {
                     }
                 }
                 if let Some(raw) = ref_id {
-                    return Ok(Self::Ref { id: ValueId(raw as u32) });
+                    return Ok(Self::Ref {
+                        id: ValueId(raw as u32),
+                    });
                 }
                 Ok(Self::Object(
                     map.into_iter()
@@ -184,7 +188,10 @@ pub enum IrOp {
     /// Extract the value at `path` from a prior step's JSON response.
     JsonExtract { source: ValueId, path: String },
     /// Format a string from a template with SSA value slots.
-    FormatString { template: String, args: Vec<ValueId> },
+    FormatString {
+        template: String,
+        args: Vec<ValueId>,
+    },
     /// Deterministic predicate guard; deoptimizes to the LLM on failure.
     Guard {
         condition: Predicate,

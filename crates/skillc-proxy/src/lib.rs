@@ -26,6 +26,4 @@ mod upstream;
 
 pub use proxy::{Proxy, ProxyConfig, ProxyError, SkillExecution};
 pub use rpc::{read_frame, serve, serve_stdio, write_frame, FrameReader, DEFAULT_MAX_FRAME_BYTES};
-pub use upstream::{
-    StdioUpstream, UpstreamError, UpstreamFuture, UpstreamServer, UpstreamTool,
-};
+pub use upstream::{StdioUpstream, UpstreamError, UpstreamFuture, UpstreamServer, UpstreamTool};

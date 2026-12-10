@@ -20,7 +20,10 @@ fn passthrough() -> Function {
     Function {
         blocks: vec![Block {
             ops: vec![
-                IrOp::Param { index: 0, schema: JsonType::String },
+                IrOp::Param {
+                    index: 0,
+                    schema: JsonType::String,
+                },
                 IrOp::Return { value: ValueId(0) },
             ],
         }],
@@ -56,7 +59,9 @@ fn promote(store: &SkillStore, name: Option<&str>, suffix: &str) -> String {
     };
     store.promote_skill(&skill, name).expect("promotes");
     let hash = skill.structural_hash.to_hex().to_string();
-    store.append_trace(&hash, &sample_trace(suffix)).expect("trace appended");
+    store
+        .append_trace(&hash, &sample_trace(suffix))
+        .expect("trace appended");
     store.record_execution(&hash, false).expect("hit recorded");
     hash
 }
@@ -90,12 +95,27 @@ fn inspect_reports_metadata_hash_size_allowlist_and_ops() {
         assert!(report.contains("triage"), "name: {report}");
         assert!(report.contains(&hash), "structural hash: {report}");
         assert!(report.contains("(blake3)"), "wasm hash: {report}");
-        assert!(report.contains("wasm size       : 8 bytes"), "wasm size: {report}");
-        assert!(report.contains("github-mcp/create_issue"), "allowlist: {report}");
-        assert!(report.contains("1 param, 1 return"), "IR ops summary: {report}");
-        assert!(report.contains("verified runs   : 3"), "verified runs: {report}");
+        assert!(
+            report.contains("wasm size       : 8 bytes"),
+            "wasm size: {report}"
+        );
+        assert!(
+            report.contains("github-mcp/create_issue"),
+            "allowlist: {report}"
+        );
+        assert!(
+            report.contains("1 param, 1 return"),
+            "IR ops summary: {report}"
+        );
+        assert!(
+            report.contains("verified runs   : 3"),
+            "verified runs: {report}"
+        );
         assert!(report.contains("1 hits, 0 deopts"), "telemetry: {report}");
-        assert!(report.contains("traces recorded : 1"), "trace count: {report}");
+        assert!(
+            report.contains("traces recorded : 1"),
+            "trace count: {report}"
+        );
     }
 }
 
@@ -109,7 +129,10 @@ fn inspect_rejects_ambiguous_and_missing_prefixes() {
     assert!(error.contains("ambiguous prefix"), "got: {error}");
     assert!(error.contains("matches 2 skills"), "got: {error}");
     let error = inspect_skill(&store, "f0f0f0f0").unwrap_err();
-    assert!(error.contains("no promoted skill matches 'f0f0f0f0'"), "got: {error}");
+    assert!(
+        error.contains("no promoted skill matches 'f0f0f0f0'"),
+        "got: {error}"
+    );
 }
 
 #[test]

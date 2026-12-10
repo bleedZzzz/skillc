@@ -133,7 +133,11 @@ mod tests {
                 path.starts_with("$[\""),
                 "key {raw:?} must use the bracket form, got {path}"
             );
-            assert_eq!(parse_path(&path), Some(vec![key(raw)]), "round trip {raw:?}");
+            assert_eq!(
+                parse_path(&path),
+                Some(vec![key(raw)]),
+                "round trip {raw:?}"
+            );
         }
     }
 
@@ -151,15 +155,26 @@ mod tests {
         assert_eq!(json_get(&value, "$"), Some(&value));
         assert_eq!(json_get(&value, "$.missing"), None);
         assert_eq!(json_get(&value, "a.b"), None, "paths must start with $");
-        assert_eq!(json_get(&value, "$."), None, "empty dot segments are malformed");
-        assert_eq!(json_get(&value, "$[0]"), None, "index into an object misses");
+        assert_eq!(
+            json_get(&value, "$."),
+            None,
+            "empty dot segments are malformed"
+        );
+        assert_eq!(
+            json_get(&value, "$[0]"),
+            None,
+            "index into an object misses"
+        );
     }
 
     #[test]
     fn encoded_ambiguous_keys_never_collide_with_nested_ones() {
         let value = json!({ "a": { "b": "nested" }, "a.b": "flat" });
         // The bug this module fixes: "$.a.b" once resolved to "nested".
-        assert_eq!(json_get(&value, &encode_path(&[key("a.b")])), Some(&json!("flat")));
+        assert_eq!(
+            json_get(&value, &encode_path(&[key("a.b")])),
+            Some(&json!("flat"))
+        );
         assert_eq!(json_get(&value, "$.a.b"), Some(&json!("nested")));
     }
 }

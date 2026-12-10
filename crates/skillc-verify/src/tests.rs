@@ -1,7 +1,7 @@
 //! Milestone 5 acceptance tests: the verifier promotes only 100%-equivalent
 //! candidates and rejects every divergence with a structured error.
 
-use crate::{verify, ReplayExecutor, VerifyConfig, VerifyError, VerifiedSkill};
+use crate::{verify, ReplayExecutor, VerifiedSkill, VerifyConfig, VerifyError};
 use serde_json::{json, Value};
 use skillc_codegen::compile;
 use skillc_ir::{Block, Function, IrOp, ValueId, ValueTemplate};
@@ -18,7 +18,9 @@ struct Scripted {
 
 impl Scripted {
     fn new(outputs: Vec<Value>) -> Self {
-        Self { outputs: outputs.into() }
+        Self {
+            outputs: outputs.into(),
+        }
     }
 }
 
@@ -66,15 +68,33 @@ fn chain_run(title: &str, email: &str, issue_id: Value, row_id: i64, ts: &str) -
 fn mined_candidate() -> PromotedCandidate {
     let mut miner = Miner::new(MinerConfig::default());
     assert!(miner
-        .observe(&chain_run("Fix login A", "alice@acme.com", json!(401), 9001, "ts-1"))
+        .observe(&chain_run(
+            "Fix login A",
+            "alice@acme.com",
+            json!(401),
+            9001,
+            "ts-1"
+        ))
         .unwrap()
         .is_none());
     assert!(miner
-        .observe(&chain_run("Fix login B", "bob@acme.com", json!(402), 9002, "ts-2"))
+        .observe(&chain_run(
+            "Fix login B",
+            "bob@acme.com",
+            json!(402),
+            9002,
+            "ts-2"
+        ))
         .unwrap()
         .is_none());
     miner
-        .observe(&chain_run("Fix login C", "carol@acme.com", json!(403), 9003, "ts-3"))
+        .observe(&chain_run(
+            "Fix login C",
+            "carol@acme.com",
+            json!(403),
+            9003,
+            "ts-3",
+        ))
         .unwrap()
         .expect("third structurally identical run must promote the hot path")
 }
@@ -133,16 +153,25 @@ fn verifies_mined_chain_and_artifact_runs_fresh_inputs() {
     assert_eq!(verified.wasm_hash, blake3::hash(&verified.wasm_bytes));
     assert_eq!(
         verified.wasm_hash,
-        verify(&candidate, &VerifyConfig::default()).unwrap().wasm_hash
+        verify(&candidate, &VerifyConfig::default())
+            .unwrap()
+            .wasm_hash
     );
     assert!(!verified.wasm_bytes.is_empty());
-    assert!(verified.max_fuel_used > 0, "fuel must be measured, not assumed");
+    assert!(
+        verified.max_fuel_used > 0,
+        "fuel must be measured, not assumed"
+    );
 
     // Run 4: the persisted artifact executes on inputs never seen while
     // mining, producing the same final output as its last tool call.
     let runtime = SkillRuntime::new().unwrap();
     let skill = runtime.compile(&verified.wasm_bytes).unwrap();
-    let params = vec![json!("Fix login D"), json!("dave@acme.com"), json!("issue 404 filed")];
+    let params = vec![
+        json!("Fix login D"),
+        json!("dave@acme.com"),
+        json!("issue 404 filed"),
+    ];
     let executor = Scripted::new(vec![
         json!({ "issue_id": 404, "url": "https://git.example/x/404" }),
         json!({ "row": 9004 }),
@@ -161,15 +190,33 @@ fn verifies_mined_chain_and_artifact_runs_fresh_inputs() {
 fn mixed_type_drift_rejects_promotion_via_guard_deopt() {
     let mut miner = Miner::new(MinerConfig::default());
     assert!(miner
-        .observe(&chain_run("Fix login A", "alice@acme.com", json!(401), 9001, "ts-1"))
+        .observe(&chain_run(
+            "Fix login A",
+            "alice@acme.com",
+            json!(401),
+            9001,
+            "ts-1"
+        ))
         .unwrap()
         .is_none());
     assert!(miner
-        .observe(&chain_run("Fix login B", "bob@acme.com", json!("402"), 9002, "ts-2"))
+        .observe(&chain_run(
+            "Fix login B",
+            "bob@acme.com",
+            json!("402"),
+            9002,
+            "ts-2"
+        ))
         .unwrap()
         .is_none());
     let candidate = miner
-        .observe(&chain_run("Fix login C", "carol@acme.com", json!(403), 9003, "ts-3"))
+        .observe(&chain_run(
+            "Fix login C",
+            "carol@acme.com",
+            json!(403),
+            9003,
+            "ts-3",
+        ))
         .unwrap()
         .expect("same structural shape regardless of literal types");
 
@@ -266,7 +313,13 @@ fn unconsumed_recorded_steps_reject_promotion() {
     let error = verify(&candidate, &VerifyConfig::default())
         .expect_err("completing with recorded steps left over must reject");
     assert!(
-        matches!(error, VerifyError::UnconsumedSteps { run: 0, remaining: 1 }),
+        matches!(
+            error,
+            VerifyError::UnconsumedSteps {
+                run: 0,
+                remaining: 1
+            }
+        ),
         "expected one unconsumed recorded step, got {error}"
     );
 }
@@ -283,7 +336,10 @@ fn final_output_mismatch_rejects_promotion() {
                     tool: "create_issue".into(),
                     args_template: ValueTemplate::Literal(json!({})),
                 },
-                IrOp::JsonExtract { source: ValueId(0), path: "$.url".into() },
+                IrOp::JsonExtract {
+                    source: ValueId(0),
+                    path: "$.url".into(),
+                },
                 IrOp::Return { value: ValueId(1) },
             ],
         }],
@@ -321,7 +377,10 @@ fn final_output_mismatch_rejects_promotion() {
 #[test]
 fn insufficient_fuel_budget_rejects_promotion() {
     let candidate = mined_candidate();
-    let config = VerifyConfig { fuel_budget: 1, ..VerifyConfig::default() };
+    let config = VerifyConfig {
+        fuel_budget: 1,
+        ..VerifyConfig::default()
+    };
 
     let error = verify(&candidate, &config)
         .expect_err("a one-unit fuel budget must exhaust before any useful work");
@@ -347,7 +406,10 @@ fn replay_executor_serves_recorded_outputs_deterministically() {
         assert_eq!(output, step.output);
     }
     assert_eq!(executor.consumed(), trace.steps.len());
-    assert!(executor.mismatch.is_none(), "a clean replay records no mismatch");
+    assert!(
+        executor.mismatch.is_none(),
+        "a clean replay records no mismatch"
+    );
 }
 
 /// Compiled skill sanity: the miner's function must always compile before

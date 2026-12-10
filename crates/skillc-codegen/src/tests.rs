@@ -32,10 +32,19 @@ fn function(blocks: Vec<Vec<IrOp>>) -> Function {
 /// `Return`.
 fn linear_chain() -> Function {
     function(vec![vec![
-        IrOp::Param { index: 0, schema: JsonType::String },
-        IrOp::JsonExtract { source: ValueId(0), path: "$.user".into() },
+        IrOp::Param {
+            index: 0,
+            schema: JsonType::String,
+        },
+        IrOp::JsonExtract {
+            source: ValueId(0),
+            path: "$.user".into(),
+        },
         IrOp::Guard {
-            condition: Predicate::JsonIs { source: ValueId(1), schema: JsonType::String },
+            condition: Predicate::JsonIs {
+                source: ValueId(1),
+                schema: JsonType::String,
+            },
             on_fail: DeoptReason::PredicateFailed {
                 detail: "user is no longer a string".into(),
             },
@@ -51,7 +60,10 @@ fn linear_chain() -> Function {
                 ),
             ]),
         },
-        IrOp::FormatString { template: "issue {0}".into(), args: vec![ValueId(3)] },
+        IrOp::FormatString {
+            template: "issue {0}".into(),
+            args: vec![ValueId(3)],
+        },
         IrOp::Return { value: ValueId(4) },
     ]])
 }
@@ -61,7 +73,10 @@ fn linear_chain() -> Function {
 fn diamond() -> Function {
     function(vec![
         vec![
-            IrOp::Param { index: 0, schema: JsonType::Number },
+            IrOp::Param {
+                index: 0,
+                schema: JsonType::Number,
+            },
             IrOp::Branch {
                 condition: Predicate::JsonEq {
                     source: ValueId(0),
@@ -85,12 +100,18 @@ fn diamond() -> Function {
             },
         ],
         vec![IrOp::Branch {
-            condition: Predicate::JsonMissing { source: ValueId(0), path: "$.x".into() },
+            condition: Predicate::JsonMissing {
+                source: ValueId(0),
+                path: "$.x".into(),
+            },
             then_block: BlockId(3),
             else_block: BlockId(4),
         }],
         vec![
-            IrOp::FormatString { template: "got {0}".into(), args: vec![ValueId(0)] },
+            IrOp::FormatString {
+                template: "got {0}".into(),
+                args: vec![ValueId(0)],
+            },
             IrOp::Return { value: ValueId(5) },
         ],
         vec![IrOp::Return { value: ValueId(0) }],
@@ -119,12 +140,21 @@ fn guard_with_every_predicate_validates() {
             path: "$.kind".into(),
             expected: serde_json::json!({"deep": [1, 2]}),
         },
-        Predicate::JsonMissing { source: ValueId(0), path: "$.x".into() },
-        Predicate::JsonIs { source: ValueId(0), schema: JsonType::Number },
+        Predicate::JsonMissing {
+            source: ValueId(0),
+            path: "$.x".into(),
+        },
+        Predicate::JsonIs {
+            source: ValueId(0),
+            schema: JsonType::Number,
+        },
     ];
     for condition in predicates {
         let f = function(vec![vec![
-            IrOp::Param { index: 0, schema: JsonType::Object },
+            IrOp::Param {
+                index: 0,
+                schema: JsonType::Object,
+            },
             IrOp::Guard {
                 condition,
                 on_fail: DeoptReason::CapabilityMissing {
@@ -148,7 +178,10 @@ fn same_function_compiles_byte_for_byte_identical() {
 #[test]
 fn invalid_ir_is_rejected_without_emitting() {
     // Missing terminator.
-    let invalid = function(vec![vec![IrOp::Param { index: 0, schema: JsonType::String }]]);
+    let invalid = function(vec![vec![IrOp::Param {
+        index: 0,
+        schema: JsonType::String,
+    }]]);
     assert_eq!(
         compile(&invalid),
         Err(CodegenError::InvalidIr(
@@ -163,7 +196,10 @@ fn invalid_ir_is_rejected_without_emitting() {
     // Non-dominating cross-branch use.
     let invalid = function(vec![
         vec![
-            IrOp::Param { index: 0, schema: JsonType::String },
+            IrOp::Param {
+                index: 0,
+                schema: JsonType::String,
+            },
             IrOp::Branch {
                 condition: Predicate::True,
                 then_block: BlockId(1),
@@ -177,10 +213,7 @@ fn invalid_ir_is_rejected_without_emitting() {
         }],
         vec![IrOp::Return { value: ValueId(1) }],
     ]);
-    assert!(matches!(
-        compile(&invalid),
-        Err(CodegenError::InvalidIr(_))
-    ));
+    assert!(matches!(compile(&invalid), Err(CodegenError::InvalidIr(_))));
 }
 
 #[test]
@@ -237,25 +270,46 @@ fn import_arities_match_emitted_types() {
     // predicates (Guards), `deopt` (each guard's failure arm), and
     // `set_return` (Return).
     let function = function(vec![vec![
-        IrOp::Param { index: 0, schema: JsonType::Object },
-        IrOp::JsonExtract { source: ValueId(0), path: "$.a".into() },
+        IrOp::Param {
+            index: 0,
+            schema: JsonType::Object,
+        },
+        IrOp::JsonExtract {
+            source: ValueId(0),
+            path: "$.a".into(),
+        },
         IrOp::Guard {
             condition: Predicate::JsonEq {
                 source: ValueId(1),
                 path: "$".into(),
                 expected: serde_json::json!("x"),
             },
-            on_fail: DeoptReason::PredicateFailed { detail: "eq".into() },
+            on_fail: DeoptReason::PredicateFailed {
+                detail: "eq".into(),
+            },
         },
         IrOp::Guard {
-            condition: Predicate::JsonMissing { source: ValueId(1), path: "$.b".into() },
-            on_fail: DeoptReason::CapabilityMissing { capability: "missing".into() },
+            condition: Predicate::JsonMissing {
+                source: ValueId(1),
+                path: "$.b".into(),
+            },
+            on_fail: DeoptReason::CapabilityMissing {
+                capability: "missing".into(),
+            },
         },
         IrOp::Guard {
-            condition: Predicate::JsonIs { source: ValueId(1), schema: JsonType::String },
-            on_fail: DeoptReason::PredicateFailed { detail: "is".into() },
+            condition: Predicate::JsonIs {
+                source: ValueId(1),
+                schema: JsonType::String,
+            },
+            on_fail: DeoptReason::PredicateFailed {
+                detail: "is".into(),
+            },
         },
-        IrOp::FormatString { template: "{0}".into(), args: vec![ValueId(1)] },
+        IrOp::FormatString {
+            template: "{0}".into(),
+            args: vec![ValueId(1)],
+        },
         IrOp::CallTool {
             server: "srv".into(),
             tool: "tool".into(),
@@ -298,7 +352,11 @@ fn import_arities_match_emitted_types() {
         }
     }
 
-    assert_eq!(imports.len(), crate::abi::IMPORTS.len(), "every host import must be emitted");
+    assert_eq!(
+        imports.len(),
+        crate::abi::IMPORTS.len(),
+        "every host import must be emitted"
+    );
     for (index, &(module, name, type_index)) in imports.iter().enumerate() {
         let (expected_name, param_count, has_result) = crate::abi::IMPORTS[index];
         assert_eq!(module, crate::abi::HOST_MODULE);

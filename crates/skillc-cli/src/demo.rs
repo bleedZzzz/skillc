@@ -24,7 +24,11 @@ type Scripts = Arc<Mutex<HashMap<String, VecDeque<Value>>>>;
 type CallLog = Arc<Mutex<Vec<(String, String, Value)>>>;
 
 fn pop_script(scripts: &Scripts, key: &str) -> Option<Value> {
-    scripts.lock().expect("scripts").get_mut(key).and_then(|queue| queue.pop_front())
+    scripts
+        .lock()
+        .expect("scripts")
+        .get_mut(key)
+        .and_then(|queue| queue.pop_front())
 }
 
 /// Scripted in-memory mock upstream server (the proxy's wiretap path).
@@ -87,17 +91,16 @@ struct DemoExecutor {
 
 impl DemoExecutor {
     fn new(scripts: &Scripts, log: &CallLog) -> Self {
-        Self { scripts: Arc::clone(scripts), log: Arc::clone(log), calls: Vec::new() }
+        Self {
+            scripts: Arc::clone(scripts),
+            log: Arc::clone(log),
+            calls: Vec::new(),
+        }
     }
 }
 
 impl ToolExecutor for DemoExecutor {
-    fn call_tool(
-        &mut self,
-        server: &str,
-        tool: &str,
-        args: Value,
-    ) -> Result<Value, ToolError> {
+    fn call_tool(&mut self, server: &str, tool: &str, args: Value) -> Result<Value, ToolError> {
         let key = format!("{server}/{tool}");
         self.log
             .lock()
@@ -109,8 +112,8 @@ impl ToolExecutor for DemoExecutor {
     }
 }
 
-/// The demo's upstream behavior: three identical wiretapped runs, two normal
-/// compiled-skill executions, then one schema-drifted `create_issue`.
+/// The wiretap queue's upstream behavior: three identical wiretapped runs,
+/// the run-4 proxy fast-path call, then one schema-drifted `create_issue`.
 fn demo_scripts() -> Scripts {
     let mut scripts = HashMap::new();
     let mut issues: Vec<Value> = (1..=3)
@@ -118,20 +121,48 @@ fn demo_scripts() -> Scripts {
             json!({ "issue_id": 400 + run, "url": format!("https://git.example/x/{}", 400 + run) })
         })
         .collect();
-    // Runs 4 (proxy fast path, then cold + warm) keep the observed schema;
+    // Run 4's proxy fast-path call keeps the observed schema; the cold+warm
+    // timing benchmark runs on its own isolated counters (`bench_scripts`);
     // the final output drifts `issue_id` to a string for run 5.
-    issues.push(json!({ "issue_id": 404, "url": "https://git.example/x/404" }));
-    issues.push(json!({ "issue_id": 404, "url": "https://git.example/x/404" }));
     issues.push(json!({ "issue_id": 404, "url": "https://git.example/x/404" }));
     issues.push(json!({ "issue_id": "404", "url": "https://git.example/x/404" }));
     scripts.insert("github-mcp/create_issue".into(), issues.into());
     scripts.insert(
         "postgres-mcp/insert_row".into(),
-        (1..=7).map(|run| json!({ "row": 900 + run })).collect::<Vec<_>>().into(),
+        (1..=4)
+            .map(|run| json!({ "row": 900 + run }))
+            .collect::<Vec<_>>()
+            .into(),
     );
     scripts.insert(
         "slack-mcp/post_message".into(),
-        (1..=7).map(|run| json!({ "ok": true, "ts": format!("ts-{run}") })).collect::<Vec<_>>().into(),
+        (1..=4)
+            .map(|run| json!({ "ok": true, "ts": format!("ts-{run}") }))
+            .collect::<Vec<_>>()
+            .into(),
+    );
+    Arc::new(Mutex::new(scripts))
+}
+
+/// Fresh, isolated mock counters for run 4's cold-vs-warm timing benchmark.
+///
+/// The benchmark re-executes the compiled skill purely to measure wasmtime
+/// cold vs warm latency; consuming the wiretap queues there would make the
+/// warm run's listed calls jump from the fast path's `ts-4` to `ts-6`.
+/// Identical scripted outputs keep every benchmark execution deterministic.
+fn bench_scripts() -> Scripts {
+    let mut scripts = HashMap::new();
+    scripts.insert(
+        "github-mcp/create_issue".into(),
+        vec![json!({ "issue_id": 404, "url": "https://git.example/x/404" }); 2].into(),
+    );
+    scripts.insert(
+        "postgres-mcp/insert_row".into(),
+        vec![json!({ "row": 900 }); 2].into(),
+    );
+    scripts.insert(
+        "slack-mcp/post_message".into(),
+        vec![json!({ "ok": true, "ts": "ts-bench" }); 2].into(),
     );
     Arc::new(Mutex::new(scripts))
 }
@@ -157,7 +188,11 @@ fn chain_steps(run: usize) -> [(String, Value); 3] {
 /// The compiled skill's trigger parameters, taken from run 4's shape, in
 /// `IrOp::Param` index order.
 fn skill_params() -> Vec<Value> {
-    vec![json!("Fix login 4"), json!("user4@acme.com"), json!("deploy note 4")]
+    vec![
+        json!("Fix login 4"),
+        json!("user4@acme.com"),
+        json!("deploy note 4"),
+    ]
 }
 
 /// The same parameters as the proxy's `tools/call` argument object.
@@ -175,7 +210,11 @@ fn virtual_name(summary: &SkillSummary) -> String {
 }
 
 fn calls_to(log: &CallLog, server: &str) -> usize {
-    log.lock().expect("call log").iter().filter(|(name, _, _)| name == server).count()
+    log.lock()
+        .expect("call log")
+        .iter()
+        .filter(|(name, _, _)| name == server)
+        .count()
 }
 
 /// Human-readable latency: microseconds below 1 ms, milliseconds above.
@@ -197,18 +236,23 @@ fn fmt_latency(duration: Duration) -> String {
 pub async fn run() -> Result<String, String> {
     let dir = tempfile::tempdir().map_err(|error| format!("tempdir: {error}"))?;
     let db_path = dir.path().join("skills.redb");
-    let store = Arc::new(
-        SkillStore::open(&db_path).map_err(|error| format!("store: {error}"))?,
-    );
+    let store = Arc::new(SkillStore::open(&db_path).map_err(|error| format!("store: {error}"))?);
     let scripts = demo_scripts();
     let log: CallLog = Arc::default();
     let mut upstreams: HashMap<String, Arc<dyn UpstreamServer>> = HashMap::new();
-    for (name, tool) in
-        [("github-mcp", "create_issue"), ("postgres-mcp", "insert_row"), ("slack-mcp", "post_message")]
-    {
+    for (name, tool) in [
+        ("github-mcp", "create_issue"),
+        ("postgres-mcp", "insert_row"),
+        ("slack-mcp", "post_message"),
+    ] {
         upstreams.insert(
             name.to_owned(),
-            Arc::new(MockUpstream::new(name, tool, Arc::clone(&scripts), Arc::clone(&log))),
+            Arc::new(MockUpstream::new(
+                name,
+                tool,
+                Arc::clone(&scripts),
+                Arc::clone(&log),
+            )),
         );
     }
     let proxy = Proxy::new(Arc::clone(&store), upstreams, ProxyConfig::default())
@@ -223,11 +267,18 @@ pub async fn run() -> Result<String, String> {
     for run in 1..=3 {
         let mut chain = Vec::new();
         for (name, arguments) in chain_steps(run) {
-            proxy.call_tool(&name, arguments).await.map_err(|error| error.to_string())?;
+            proxy
+                .call_tool(&name, arguments)
+                .await
+                .map_err(|error| error.to_string())?;
             chain.push(name);
         }
         out.push_str(&format!("Run {run} — wiretapped: {}\n", chain.join(" -> ")));
-        match proxy.commit_session().await.map_err(|error| error.to_string())? {
+        match proxy
+            .commit_session()
+            .await
+            .map_err(|error| error.to_string())?
+        {
             Some(hash) => {
                 let record = store.load_skill(&hash).map_err(|error| error.to_string())?;
                 out.push_str(&format!(
@@ -244,10 +295,10 @@ pub async fn run() -> Result<String, String> {
                 }
                 out.push_str(&format!("  verified runs   : {}\n", record.verified_runs));
                 let skills = store.list_skills().map_err(|error| error.to_string())?;
-                let summary =
-                    skills.iter().find(|skill| skill.structural_hash == hash).ok_or(
-                        "the just-promoted skill is missing from the store",
-                    )?;
+                let summary = skills
+                    .iter()
+                    .find(|skill| skill.structural_hash == hash)
+                    .ok_or("the just-promoted skill is missing from the store")?;
                 out.push_str(&format!("  advertised tool : {}\n", virtual_name(summary)));
                 promoted = Some(hash);
             }
@@ -268,30 +319,35 @@ pub async fn run() -> Result<String, String> {
     // Run 4: the virtual tool through the proxy's cached fast path, then a
     // cold vs warm wasmtime measurement of the very same compiled artifact.
     out.push_str(&format!(
-        "\nRun 4 — cold vs warm wasmtime execution of {tool_name}:\n"
+        "\nRun 4 — cold vs warm wasmtime timing benchmark of {tool_name} (isolated mock counters):\n"
     ));
     let params = skill_params();
-    let proxy_result =
-        proxy.call_tool(&tool_name, skill_args()).await.map_err(|error| error.to_string())?;
+    let proxy_result = proxy
+        .call_tool(&tool_name, skill_args())
+        .await
+        .map_err(|error| error.to_string())?;
     out.push_str(&format!(
         "  virtual tool call via the proxy fast path: {}\n",
         serde_json::to_string(&proxy_result).map_err(|error| error.to_string())?
     ));
+    let bench = bench_scripts();
     let t0 = Instant::now();
     let mut runtime = SkillRuntime::new().map_err(|error| error.to_string())?;
     // The capability allowlist comes strictly from the persisted record.
     for (server, tool) in &record.allowed_tools {
         runtime = runtime.allow_tool(server.clone(), tool.clone());
     }
-    let skill = runtime.compile(&record.wasm_bytes).map_err(|error| error.to_string())?;
+    let skill = runtime
+        .compile(&record.wasm_bytes)
+        .map_err(|error| error.to_string())?;
     let compile = t0.elapsed();
     let cold_started = Instant::now();
     let (cold_outcome, _cold_executor) =
-        runtime.execute(&skill, &params, DemoExecutor::new(&scripts, &log));
+        runtime.execute(&skill, &params, DemoExecutor::new(&bench, &log));
     let cold = cold_started.elapsed();
     let warm_started = Instant::now();
     let (warm_outcome, warm_executor) =
-        runtime.execute(&skill, &params, DemoExecutor::new(&scripts, &log));
+        runtime.execute(&skill, &params, DemoExecutor::new(&bench, &log));
     let warm = warm_started.elapsed();
 
     let cold_fuel = match cold_outcome {
@@ -302,7 +358,10 @@ pub async fn run() -> Result<String, String> {
         Err(error) => return Err(format!("cold execution failed: {error}")),
     };
     let (warm_result, warm_fuel) = match warm_outcome {
-        Ok(ExecutionOutcome::Completed { result, fuel_consumed }) => (result, fuel_consumed),
+        Ok(ExecutionOutcome::Completed {
+            result,
+            fuel_consumed,
+        }) => (result, fuel_consumed),
         Ok(ExecutionOutcome::Deopted { detail, .. }) => {
             return Err(format!("unexpected deopt on the warm run: {detail}"))
         }
@@ -318,13 +377,12 @@ pub async fn run() -> Result<String, String> {
         "  warm  (cached CompiledSkill, execute only)  : {:>9}   fuel {warm_fuel}\n",
         fmt_latency(warm),
     ));
-    out.push_str(&format!("  the warm path is {ratio:.1}x faster than the cold path\n"));
-    out.push_str("  real tool calls executed (warm run):\n");
+    out.push_str(&format!(
+        "  the warm path is {ratio:.1}x faster than the cold path\n"
+    ));
+    out.push_str("  real tool calls executed (warm timing run, isolated counters):\n");
     for (index, (server, tool, arguments)) in warm_executor.calls.iter().enumerate() {
-        out.push_str(&format!(
-            "    {}. {server}/{tool} {arguments}\n",
-            index + 1,
-        ));
+        out.push_str(&format!("    {}. {server}/{tool} {arguments}\n", index + 1,));
     }
     out.push_str(&format!(
         "  result: {}\n",
@@ -333,7 +391,8 @@ pub async fn run() -> Result<String, String> {
 
     // Run 5: schema drift — the upstream now returns a string `issue_id`.
     out.push_str("\nRun 5 — schema drift (upstream now returns a string issue_id):\n");
-    let (postgres_before, slack_before) = (calls_to(&log, "postgres-mcp"), calls_to(&log, "slack-mcp"));
+    let (postgres_before, slack_before) =
+        (calls_to(&log, "postgres-mcp"), calls_to(&log, "slack-mcp"));
     let drift = match proxy.call_tool(&tool_name, skill_args()).await {
         Err(ProxyError::Deopted { detail }) => detail,
         Err(other) => return Err(format!("expected a clean deopt, got: {other}")),

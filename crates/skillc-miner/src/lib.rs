@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! Trace normalization and hot-path mining for `skillc`.
 //!
 //! Raw MCP tool traces contain concrete runtime literals (`"alice@acme.com"`,
@@ -50,7 +52,10 @@ pub struct MinerConfig {
 
 impl Default for MinerConfig {
     fn default() -> Self {
-        Self { min_runs: 3, min_steps: 2 }
+        Self {
+            min_runs: 3,
+            min_steps: 2,
+        }
     }
 }
 
@@ -111,7 +116,10 @@ pub struct PromotedCandidate {
 
 impl Miner {
     pub fn new(config: MinerConfig) -> Self {
-        Self { config, clusters: HashMap::new() }
+        Self {
+            config,
+            clusters: HashMap::new(),
+        }
     }
 
     /// Record one observed run.
@@ -191,8 +199,10 @@ fn shape(value: &SymbolicValue) -> String {
             format!("[{}]", inner.join(","))
         }
         SymbolicValue::Object(map) => {
-            let inner: Vec<String> =
-                map.iter().map(|(key, value)| format!("{key}:{}", shape(value))).collect();
+            let inner: Vec<String> = map
+                .iter()
+                .map(|(key, value)| format!("{key}:{}", shape(value)))
+                .collect();
             format!("{{{}}}", inner.join(","))
         }
     }

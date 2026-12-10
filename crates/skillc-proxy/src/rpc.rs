@@ -87,7 +87,10 @@ impl FrameReader {
                     return Err(FrameTooLarge.into());
                 }
                 return if partial {
-                    Err(io::Error::new(io::ErrorKind::UnexpectedEof, "unterminated frame"))
+                    Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "unterminated frame",
+                    ))
                 } else {
                     Ok(None)
                 };
@@ -289,10 +292,7 @@ mod tests {
     }
 
     impl tokio::io::AsyncBufRead for Chunked {
-        fn poll_fill_buf(
-            self: Pin<&mut Self>,
-            _cx: &mut Context<'_>,
-        ) -> Poll<io::Result<&[u8]>> {
+        fn poll_fill_buf(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<&[u8]>> {
             let this = self.get_mut();
             if this.pos >= this.current.len() {
                 match this.queue.pop_front() {
@@ -342,7 +342,10 @@ mod tests {
             .await
             .expect("frame completes")
             .expect("a frame is available");
-        assert_eq!(frame, b"ABCDEFGH", "consumed prefix must survive cancellation");
+        assert_eq!(
+            frame, b"ABCDEFGH",
+            "consumed prefix must survive cancellation"
+        );
     }
 
     /// The one-shot `read_frame` still drains and rejects oversized frames.
@@ -355,7 +358,10 @@ mod tests {
         let error = read_frame(&mut reader, 32).await.expect_err("oversized");
         assert!(error.get_ref().is_some_and(|e| e.is::<FrameTooLarge>()));
         // The stream stays positioned after the drained line.
-        let next = read_frame(&mut reader, 32).await.expect("read again").expect("frame");
+        let next = read_frame(&mut reader, 32)
+            .await
+            .expect("read again")
+            .expect("frame");
         assert_eq!(next, b"after");
     }
 }

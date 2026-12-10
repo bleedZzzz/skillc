@@ -68,7 +68,10 @@ impl UpstreamServer for MockUpstream {
         tool: String,
         arguments: Value,
     ) -> UpstreamFuture<'_, Result<Value, UpstreamError>> {
-        self.calls.lock().unwrap().push((tool.to_owned(), arguments));
+        self.calls
+            .lock()
+            .unwrap()
+            .push((tool.to_owned(), arguments));
         let output = self
             .scripts
             .lock()
@@ -110,7 +113,10 @@ pub fn workflow_steps(run: usize) -> Vec<(&'static str, Value, Value)> {
 /// The mocks for the workflow, scripted for `runs` full passive runs plus
 /// one extra `create_issue` output `last_issue_output` (used by the fast
 /// path / deopt tests).
-pub fn workflow_upstreams(runs: usize, last_issue_output: Value) -> HashMap<String, std::sync::Arc<dyn UpstreamServer>> {
+pub fn workflow_upstreams(
+    runs: usize,
+    last_issue_output: Value,
+) -> HashMap<String, std::sync::Arc<dyn UpstreamServer>> {
     let mut issue_outputs: Vec<Value> = (1..=runs)
         .map(|run| {
             let issue_id = 400 + run as i64;
@@ -162,7 +168,10 @@ pub async fn run_workflow(proxy: &skillc_proxy::Proxy, run: usize) {
             "jsonrpc": "2.0", "id": index as i64, "method": "tools/call",
             "params": { "name": name, "arguments": arguments },
         });
-        let response = proxy.handle_message(&message).await.expect("request gets a response");
+        let response = proxy
+            .handle_message(&message)
+            .await
+            .expect("request gets a response");
         assert_eq!(
             response["result"]["structuredContent"], output,
             "run {run} step {index} returned the wrong output: {response}"

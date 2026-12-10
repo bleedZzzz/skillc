@@ -12,7 +12,9 @@ fn param(index: u32) -> IrOp {
 }
 
 fn ret(value: u32) -> IrOp {
-    IrOp::Return { value: ValueId(value) }
+    IrOp::Return {
+        value: ValueId(value),
+    }
 }
 
 fn branch(condition: Predicate, then_block: u32, else_block: u32) -> IrOp {
@@ -375,10 +377,7 @@ fn param_gap_is_rejected() {
 
 #[test]
 fn empty_calltool_fields_are_rejected() {
-    let f = function(vec![vec![
-        call_tool("", "t", empty_template()),
-        ret(0),
-    ]]);
+    let f = function(vec![vec![call_tool("", "t", empty_template()), ret(0)]]);
     assert_eq!(
         err(&f),
         ValidationError::EmptyField {
@@ -388,10 +387,7 @@ fn empty_calltool_fields_are_rejected() {
         }
     );
 
-    let f = function(vec![vec![
-        call_tool("s", "", empty_template()),
-        ret(0),
-    ]]);
+    let f = function(vec![vec![call_tool("s", "", empty_template()), ret(0)]]);
     assert_eq!(
         err(&f),
         ValidationError::EmptyField {
@@ -559,7 +555,9 @@ fn oversized_functions_are_rejected_by_resource_limits() {
 
     // Block-count cap, checked before any per-instruction work.
     let too_many_blocks = Function {
-        blocks: (0..MAX_BLOCKS + 1).map(|_| Block { ops: vec![ret(0)] }).collect(),
+        blocks: (0..MAX_BLOCKS + 1)
+            .map(|_| Block { ops: vec![ret(0)] })
+            .collect(),
     };
     assert!(matches!(
         validate(&too_many_blocks),
@@ -569,7 +567,9 @@ fn oversized_functions_are_rejected_by_resource_limits() {
     // Instruction cap, checked before dominance matrices allocate.
     let guard = IrOp::Guard {
         condition: Predicate::True,
-        on_fail: DeoptReason::CapabilityMissing { capability: "cap".into() },
+        on_fail: DeoptReason::CapabilityMissing {
+            capability: "cap".into(),
+        },
     };
     let too_many_ops = function(vec![vec![guard; MAX_OPS + 1]]);
     assert!(matches!(

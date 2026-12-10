@@ -122,7 +122,10 @@ impl std::fmt::Display for StoreError {
             Self::Corrupt(detail) => write!(f, "stored record is corrupt: {detail}"),
             Self::InvalidHash(hash) => write!(f, "not a valid BLAKE3 hex hash: {hash}"),
             Self::HashMismatch { stored, computed } => {
-                write!(f, "wasm hash mismatch: recorded {stored}, computed {computed}")
+                write!(
+                    f,
+                    "wasm hash mismatch: recorded {stored}, computed {computed}"
+                )
             }
             Self::IntegrityMismatch { stored, computed } => {
                 write!(
@@ -149,7 +152,10 @@ fn decode<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, StoreError>
 }
 
 fn now_unix() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).expect("clock before epoch").as_secs()
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock before epoch")
+        .as_secs()
 }
 
 /// Canonicalize a user-supplied hash: parse as BLAKE3 hex, re-emit lowercase.
@@ -209,7 +215,12 @@ impl SkillStore {
                 .transpose()?;
             let (hit_count, deopt_count, last_used_unix, existing_name) = previous
                 .map(|record| {
-                    (record.hit_count, record.deopt_count, record.last_used_unix, record.name)
+                    (
+                        record.hit_count,
+                        record.deopt_count,
+                        record.last_used_unix,
+                        record.name,
+                    )
                 })
                 .unwrap_or((0, 0, None, None));
             let record = SkillRecord {
@@ -225,7 +236,9 @@ impl SkillStore {
                 deopt_count,
                 last_used_unix,
             };
-            table.insert(key.as_str(), encode(&record).as_slice()).map_err(db)?;
+            table
+                .insert(key.as_str(), encode(&record).as_slice())
+                .map_err(db)?;
         }
         txn.commit().map_err(db)?;
         Ok(())
@@ -297,7 +310,9 @@ impl SkillStore {
                 record.hit_count += 1;
             }
             record.last_used_unix = Some(now_unix());
-            table.insert(key.as_str(), encode(&record).as_slice()).map_err(db)?;
+            table
+                .insert(key.as_str(), encode(&record).as_slice())
+                .map_err(db)?;
         }
         txn.commit().map_err(db)?;
         Ok(())
@@ -315,7 +330,10 @@ impl SkillStore {
                 return Err(StoreError::NotFound);
             }
             // Purge the trace audit log with the skill.
-            txn.open_table(TRACES).map_err(db)?.remove(key.as_str()).map_err(db)?;
+            txn.open_table(TRACES)
+                .map_err(db)?
+                .remove(key.as_str())
+                .map_err(db)?;
         }
         txn.commit().map_err(db)?;
         Ok(())
@@ -344,7 +362,9 @@ impl SkillStore {
                 let excess = records.len() - MAX_TRACES_PER_SKILL;
                 records.drain(..excess);
             }
-            table.insert(key.as_str(), encode(&records).as_slice()).map_err(db)?;
+            table
+                .insert(key.as_str(), encode(&records).as_slice())
+                .map_err(db)?;
         }
         txn.commit().map_err(db)?;
         Ok(())

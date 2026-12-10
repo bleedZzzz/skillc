@@ -12,7 +12,7 @@ use skillc_proxy::{Proxy, ProxyConfig};
 use skillc_store::SkillStore;
 use std::collections::HashMap;
 use std::sync::Arc;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, AsyncWrite, BufReader, ReadHalf};
+use tokio::io::{AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader, ReadHalf};
 
 async fn send(writer: &mut (impl AsyncWrite + Unpin), request: &Value) {
     writer
@@ -39,14 +39,22 @@ async fn stdio_framing_loop_end_to_end() {
         .tool("echo", json!({ "type": "object" }))
         .script("echo", vec![json!({ "echoed": "hello" })]);
     let mut upstreams = HashMap::new();
-    upstreams.insert("echo-mcp".to_owned(), Arc::new(echo) as Arc<dyn skillc_proxy::UpstreamServer>);
+    upstreams.insert(
+        "echo-mcp".to_owned(),
+        Arc::new(echo) as Arc<dyn skillc_proxy::UpstreamServer>,
+    );
     // 512-byte frame cap so the oversized-frame case needs no huge buffer.
-    let proxy = Arc::new(Proxy::new(
-        store,
-        upstreams,
-        ProxyConfig { max_frame_bytes: 512, ..ProxyConfig::default() },
-    )
-    .expect("proxy accepts non-reserved upstream names"));
+    let proxy = Arc::new(
+        Proxy::new(
+            store,
+            upstreams,
+            ProxyConfig {
+                max_frame_bytes: 512,
+                ..ProxyConfig::default()
+            },
+        )
+        .expect("proxy accepts non-reserved upstream names"),
+    );
 
     let (proxy_side, client_side) = tokio::io::duplex(64 * 1024);
     let (proxy_reader, proxy_writer) = tokio::io::split(proxy_side);
@@ -80,8 +88,16 @@ async fn stdio_framing_loop_end_to_end() {
 
     // The initialized notification produces no response frame; the next
     // frame must be the tools/list response.
-    send(&mut client_write, &json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).await;
-    send(&mut client_write, &json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).await;
+    send(
+        &mut client_write,
+        &json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+    )
+    .await;
+    send(
+        &mut client_write,
+        &json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
+    )
+    .await;
     let response = read_response(&mut reader).await;
     assert_eq!(response["id"], 2);
     let tools = response["result"]["tools"].as_array().unwrap();
@@ -98,26 +114,43 @@ async fn stdio_framing_loop_end_to_end() {
     .await;
     let response = read_response(&mut reader).await;
     assert_eq!(response["id"], 3);
-    assert_eq!(response["result"]["structuredContent"], json!({ "echoed": "hello" }));
+    assert_eq!(
+        response["result"]["structuredContent"],
+        json!({ "echoed": "hello" })
+    );
 
     // ping keeps working, proving the loop survives the next step
-    send(&mut client_write, &json!({ "jsonrpc": "2.0", "id": 4, "method": "ping" })).await;
+    send(
+        &mut client_write,
+        &json!({ "jsonrpc": "2.0", "id": 4, "method": "ping" }),
+    )
+    .await;
     let response = read_response(&mut reader).await;
     assert_eq!(response["id"], 4);
 
     // oversized frame: 100 bytes under a 64-byte cap is rejected, drained,
     // and the loop keeps serving
-    client_write.write_all(b"x".repeat(600).as_slice()).await.unwrap();
+    client_write
+        .write_all(b"x".repeat(600).as_slice())
+        .await
+        .unwrap();
     client_write.write_all(b"\n").await.unwrap();
     client_write.flush().await.unwrap();
     let response = read_response(&mut reader).await;
     assert_eq!(response["error"]["code"], -32600, "got: {response}");
     assert!(
-        response["error"]["message"].as_str().unwrap().contains("frame"),
+        response["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("frame"),
         "got: {response}"
     );
 
-    send(&mut client_write, &json!({ "jsonrpc": "2.0", "id": 5, "method": "ping" })).await;
+    send(
+        &mut client_write,
+        &json!({ "jsonrpc": "2.0", "id": 5, "method": "ping" }),
+    )
+    .await;
     let response = read_response(&mut reader).await;
     assert_eq!(response["id"], 5);
 

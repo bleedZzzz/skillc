@@ -23,10 +23,13 @@ fn dotted_and_bracketed_keys_encode_unambiguously() {
     assert_eq!(
         lifted.steps[0].args_template,
         SymbolicValue::Object(
-            [("q".to_string(), SymbolicValue::Ref {
-                source: Source::Trigger,
-                path: "$[\"a.b\"]".into(),
-            })]
+            [(
+                "q".to_string(),
+                SymbolicValue::Ref {
+                    source: Source::Trigger,
+                    path: "$[\"a.b\"]".into(),
+                }
+            )]
             .into_iter()
             .collect()
         )
@@ -147,7 +150,10 @@ fn same_value_prefers_the_temporally_first_source() {
         SymbolicValue::Object(
             [(
                 "who".into(),
-                SymbolicValue::Ref { source: Source::Trigger, path: "$.email".into() }
+                SymbolicValue::Ref {
+                    source: Source::Trigger,
+                    path: "$.email".into()
+                }
             )]
             .into_iter()
             .collect()
@@ -182,7 +188,10 @@ fn duplicate_paths_pick_the_lexicographically_first_match() {
         SymbolicValue::Object(
             [(
                 "x".into(),
-                SymbolicValue::Ref { source: Source::Step(0), path: "$.a".into() }
+                SymbolicValue::Ref {
+                    source: Source::Step(0),
+                    path: "$.a".into()
+                }
             )]
             .into_iter()
             .collect()
@@ -288,12 +297,22 @@ fn promotion_releases_the_clusters_retained_history() {
         .observe(&two_step_trace(3))
         .expect("observe")
         .expect("third run promotes");
-    assert_eq!(candidate.traces.len(), 3, "the candidate still carries all runs");
+    assert_eq!(
+        candidate.traces.len(),
+        3,
+        "the candidate still carries all runs"
+    );
 
     assert!(
-        miner.clusters.values().all(|cluster| cluster.traces.is_empty() && cluster.runs.is_empty()),
+        miner
+            .clusters
+            .values()
+            .all(|cluster| cluster.traces.is_empty() && cluster.runs.is_empty()),
         "promoted clusters must release their retained history"
     );
     // The promoted flag still suppresses re-promotion after the clear.
-    assert!(miner.observe(&two_step_trace(4)).expect("observe").is_none());
+    assert!(miner
+        .observe(&two_step_trace(4))
+        .expect("observe")
+        .is_none());
 }

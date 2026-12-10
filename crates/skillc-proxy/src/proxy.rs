@@ -72,10 +72,15 @@ pub enum ProxyError {
     /// The `tools/call` arguments are unusable.
     InvalidParams(String),
     /// The upstream server rejected or failed the call.
-    Upstream { server: String, error: UpstreamError },
+    Upstream {
+        server: String,
+        error: UpstreamError,
+    },
     /// The compiled skill deoptimized; the caller must fall back to the raw
     /// upstream tools. Not a wire error — surfaced as a structured result.
-    Deopted { detail: String },
+    Deopted {
+        detail: String,
+    },
     /// An upstream server name collides with the virtual `skillc__*` tool
     /// namespace.
     ReservedServerName(String),
@@ -183,7 +188,12 @@ impl Proxy {
     /// The upstream calls performed by compiled skills so far, in order
     /// (at most the most recent [`DEFAULT_MAX_EXECUTION_LOG`] calls).
     pub fn skill_executions(&self) -> Vec<SkillExecution> {
-        self.executions.lock().expect("execution log").iter().cloned().collect()
+        self.executions
+            .lock()
+            .expect("execution log")
+            .iter()
+            .cloned()
+            .collect()
     }
 
     /// Number of compiled skills currently held in the fast-path cache.
@@ -199,7 +209,8 @@ impl Proxy {
     pub async fn handle_message(&self, message: &Value) -> Option<Value> {
         let id = message.get("id").cloned().filter(|id| !id.is_null());
         let Some(method) = message.get("method").and_then(Value::as_str) else {
-            return id.map(|id| rpc::error_response(id, rpc::INVALID_REQUEST, "not a JSON-RPC request"));
+            return id
+                .map(|id| rpc::error_response(id, rpc::INVALID_REQUEST, "not a JSON-RPC request"));
         };
         let params = message.get("params").cloned().unwrap_or(Value::Null);
         match method {
@@ -218,13 +229,13 @@ impl Proxy {
             }),
             "tools/call" => {
                 let name = params.get("name").and_then(Value::as_str).unwrap_or("");
-                let arguments = params.get("arguments").cloned().unwrap_or_else(|| serde_json::json!({}));
+                let arguments = params
+                    .get("arguments")
+                    .cloned()
+                    .unwrap_or_else(|| serde_json::json!({}));
                 let id = id?;
                 Some(match self.call_tool(name, arguments).await {
-                    Ok(result) => rpc::result(
-                        id,
-                        mcp_call_result(result),
-                    ),
+                    Ok(result) => rpc::result(id, mcp_call_result(result)),
                     Err(ProxyError::Deopted { detail }) => rpc::result(
                         id,
                         serde_json::json!({
@@ -239,7 +250,11 @@ impl Proxy {
             // Notifications never get a response; unknown notifications are
             // ignored, unknown requests are method-not-found errors.
             _ if id.is_none() => None,
-            _ => Some(rpc::error_response(id?, rpc::METHOD_NOT_FOUND, format!("unknown method: {method}"))),
+            _ => Some(rpc::error_response(
+                id?,
+                rpc::METHOD_NOT_FOUND,
+                format!("unknown method: {method}"),
+            )),
         }
     }
 
@@ -251,10 +266,14 @@ impl Proxy {
         let mut tools = Vec::new();
         for server in names {
             let upstream = &self.upstreams[server];
-            for tool in upstream.list_tools().await.map_err(|error| ProxyError::Upstream {
-                server: server.clone(),
-                error,
-            })? {
+            for tool in upstream
+                .list_tools()
+                .await
+                .map_err(|error| ProxyError::Upstream {
+                    server: server.clone(),
+                    error,
+                })?
+            {
                 tools.push(serde_json::json!({
                     "name": format!("{server}__{}", tool.name),
                     "description": tool.description.clone(),
@@ -325,7 +344,10 @@ impl Proxy {
                 });
             }
         }
-        result.map_err(|error| ProxyError::Upstream { server: server.to_owned(), error })
+        result.map_err(|error| ProxyError::Upstream {
+            server: server.to_owned(),
+            error,
+        })
     }
 
     /// Fast path: execute a promoted compiled skill in the sandbox.
@@ -360,8 +382,9 @@ impl Proxy {
                     for (server, tool) in &record.allowed_tools {
                         runtime = runtime.allow_tool(server.clone(), tool.clone());
                     }
-                    let skill =
-                        runtime.compile(&record.wasm_bytes).map_err(ProxyError::Runtime)?;
+                    let skill = runtime
+                        .compile(&record.wasm_bytes)
+                        .map_err(ProxyError::Runtime)?;
                     Ok::<_, ProxyError>(Arc::new((runtime, skill)))
                 })
                 .await
@@ -391,11 +414,15 @@ impl Proxy {
         let (outcome, _executor) = outcome;
         match outcome {
             Ok(ExecutionOutcome::Completed { result, .. }) => {
-                self.store.record_execution(&hash, false).map_err(ProxyError::Store)?;
+                self.store
+                    .record_execution(&hash, false)
+                    .map_err(ProxyError::Store)?;
                 Ok(result)
             }
             Ok(ExecutionOutcome::Deopted { detail, .. }) => {
-                self.store.record_execution(&hash, true).map_err(ProxyError::Store)?;
+                self.store
+                    .record_execution(&hash, true)
+                    .map_err(ProxyError::Store)?;
                 Err(ProxyError::Deopted { detail })
             }
             Err(error) => Err(ProxyError::Runtime(error)),
@@ -418,7 +445,10 @@ impl Proxy {
                 return Ok(None);
             }
             // The trigger is the arguments of the trajectory's first step.
-            Trace { trigger: session.steps[0].arguments.clone(), steps: session.steps }
+            Trace {
+                trigger: session.steps[0].arguments.clone(),
+                steps: session.steps,
+            }
         };
         self.promote(trace).await
     }
@@ -431,7 +461,9 @@ impl Proxy {
         };
         let idle = {
             let session = self.session.lock().expect("session");
-            session.as_ref().is_none_or(|s| s.last_activity.elapsed() >= idle_after)
+            session
+                .as_ref()
+                .is_none_or(|s| s.last_activity.elapsed() >= idle_after)
         };
         if idle {
             self.commit_session().await
@@ -441,24 +473,32 @@ impl Proxy {
     }
 
     async fn promote(&self, trace: Trace) -> Result<Option<String>, ProxyError> {
-        let observed =
-            self.miner.lock().expect("miner").observe(&trace).map_err(ProxyError::Miner)?;
+        let observed = self
+            .miner
+            .lock()
+            .expect("miner")
+            .observe(&trace)
+            .map_err(ProxyError::Miner)?;
         let Some(candidate) = observed else {
             return Ok(None);
         };
         // Verification compiles the candidate with Cranelift: CPU-bound work
         // that must not stall the async serve thread.
         let (verified, traces) = tokio::task::spawn_blocking(move || {
-            let verified =
-                skillc_verify::verify(&candidate, &VerifyConfig::default()).map_err(ProxyError::Verify)?;
+            let verified = skillc_verify::verify(&candidate, &VerifyConfig::default())
+                .map_err(ProxyError::Verify)?;
             Ok((verified, candidate.traces))
         })
         .await
         .map_err(|error| ProxyError::Internal(error.to_string()))??;
-        self.store.promote_skill(&verified, None).map_err(ProxyError::Store)?;
+        self.store
+            .promote_skill(&verified, None)
+            .map_err(ProxyError::Store)?;
         let hash = verified.structural_hash.to_hex().to_string();
         for trace in &traces {
-            self.store.append_trace(&hash, trace).map_err(ProxyError::Store)?;
+            self.store
+                .append_trace(&hash, trace)
+                .map_err(ProxyError::Store)?;
         }
         let _ = self.notifications.send(rpc::tools_list_changed());
         Ok(Some(hash))
@@ -521,7 +561,10 @@ fn virtual_tool_name(summary: &SkillSummary) -> String {
         None => {
             // `get` (not byte slicing): a short or corrupt key from a
             // hand-edited store must not panic the serve loop.
-            let short = summary.structural_hash.get(..12).unwrap_or(&summary.structural_hash);
+            let short = summary
+                .structural_hash
+                .get(..12)
+                .unwrap_or(&summary.structural_hash);
             format!("{SKILL_TOOL_PREFIX}{short}")
         }
     }
@@ -555,7 +598,10 @@ fn input_schema(function: &Function) -> Value {
     let mut properties = serde_json::Map::new();
     let mut required = Vec::new();
     for (index, schema) in function_params(function) {
-        properties.insert(format!("p{index}"), serde_json::json!({ "type": json_type_name(schema) }));
+        properties.insert(
+            format!("p{index}"),
+            serde_json::json!({ "type": json_type_name(schema) }),
+        );
         required.push(Value::String(format!("p{index}")));
     }
     serde_json::json!({ "type": "object", "properties": properties, "required": required })
@@ -606,7 +652,9 @@ impl ToolExecutor for BridgeExecutor {
         arguments: Value,
     ) -> Result<Value, ToolError> {
         let Some(upstream) = self.upstreams.get(server) else {
-            return Err(ToolError::Failed(format!("unknown upstream server {server}")));
+            return Err(ToolError::Failed(format!(
+                "unknown upstream server {server}"
+            )));
         };
         let output = self
             .handle
@@ -615,7 +663,11 @@ impl ToolExecutor for BridgeExecutor {
         let mut log = self.executions.lock().expect("execution log");
         push_capped(
             &mut log,
-            SkillExecution { server: server.to_owned(), tool: tool.to_owned(), arguments },
+            SkillExecution {
+                server: server.to_owned(),
+                tool: tool.to_owned(),
+                arguments,
+            },
             DEFAULT_MAX_EXECUTION_LOG,
         );
         Ok(output)
@@ -632,8 +684,14 @@ mod tests {
         let function = Function {
             blocks: vec![Block {
                 ops: vec![
-                    IrOp::Param { index: 1, schema: JsonType::Number },
-                    IrOp::Param { index: 0, schema: JsonType::String },
+                    IrOp::Param {
+                        index: 1,
+                        schema: JsonType::Number,
+                    },
+                    IrOp::Param {
+                        index: 0,
+                        schema: JsonType::String,
+                    },
                     IrOp::Return { value: ValueId(0) },
                 ],
             }],
@@ -644,8 +702,7 @@ mod tests {
             serde_json::json!({ "type": "number" })
         );
         assert_eq!(schema["required"], serde_json::json!(["p0", "p1"]));
-        let params =
-            extract_params(&function, &serde_json::json!({ "p0": "x", "p1": 7 })).unwrap();
+        let params = extract_params(&function, &serde_json::json!({ "p0": "x", "p1": 7 })).unwrap();
         assert_eq!(params, vec![Value::String("x".into()), Value::from(7)]);
         assert!(extract_params(&function, &serde_json::json!({ "p0": "x" })).is_err());
     }
@@ -662,7 +719,10 @@ mod tests {
             last_used_unix: None,
         };
         assert_eq!(virtual_tool_name(&named), "skillc__triage");
-        let unnamed = SkillSummary { name: None, ..named };
+        let unnamed = SkillSummary {
+            name: None,
+            ..named
+        };
         assert_eq!(virtual_tool_name(&unnamed), "skillc__abababababab");
     }
 }
@@ -691,11 +751,17 @@ mod bounds_tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let store = Arc::new(SkillStore::open(dir.path().join("s.redb")).expect("store"));
         let mut upstreams = HashMap::new();
-        upstreams.insert("srv".to_owned(), Arc::new(OkUpstream) as Arc<dyn UpstreamServer>);
+        upstreams.insert(
+            "srv".to_owned(),
+            Arc::new(OkUpstream) as Arc<dyn UpstreamServer>,
+        );
         let proxy = Proxy::new(
             store,
             upstreams,
-            ProxyConfig { max_session_steps, ..ProxyConfig::default() },
+            ProxyConfig {
+                max_session_steps,
+                ..ProxyConfig::default()
+            },
         )
         .expect("proxy");
         // Keep the tempdir alive for the store's lifetime: leak it in tests.
@@ -742,7 +808,11 @@ mod bounds_tests {
         for index in 0..10u32 {
             insert_compiled(&mut cache, format!("h{index}"), Arc::new(index), 8);
         }
-        assert_eq!(cache.len(), 2, "the cache never exceeds the cap (cleared when full)");
+        assert_eq!(
+            cache.len(),
+            2,
+            "the cache never exceeds the cap (cleared when full)"
+        );
         assert!(cache.contains_key("h9"), "the most recent entry survives");
         assert!(cache.contains_key("h8"));
         assert!(!cache.contains_key("h0"), "older entries were evicted");
@@ -765,7 +835,10 @@ mod bounds_tests {
             last_used_unix: None,
         };
         assert_eq!(virtual_tool_name(&summary), "skillc__abc");
-        let empty = SkillSummary { structural_hash: String::new(), ..summary };
+        let empty = SkillSummary {
+            structural_hash: String::new(),
+            ..summary
+        };
         assert_eq!(virtual_tool_name(&empty), "skillc__");
     }
 
@@ -773,7 +846,14 @@ mod bounds_tests {
     /// `__` is rejected at construction; a clean name is accepted.
     #[test]
     fn reserved_or_ambiguous_upstream_names_are_rejected() {
-        for name in ["SKILLC", "skillc", "SkillC", "skillc__x", "skillc_ext", "we__ird"] {
+        for name in [
+            "SKILLC",
+            "skillc",
+            "SkillC",
+            "skillc__x",
+            "skillc_ext",
+            "we__ird",
+        ] {
             let dir = tempfile::tempdir().expect("tempdir");
             let store = Arc::new(SkillStore::open(dir.path().join("s.redb")).expect("store"));
             let mut upstreams: HashMap<String, Arc<dyn UpstreamServer>> = HashMap::new();
