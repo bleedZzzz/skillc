@@ -1,5 +1,7 @@
 # skillc
 
+[![CI](https://github.com/bleedZzzz/skillc/actions/workflows/ci.yml/badge.svg)](https://github.com/bleedZzzz/skillc/actions/workflows/ci.yml)
+
 **skillc** is a trace-JIT compiler for MCP (Model Context Protocol) agent tool
 trajectories. It sits between an MCP client and real MCP servers, wiretaps
 repeated tool-call chains, and — once the same trajectory recurs — compiles it
@@ -40,9 +42,9 @@ Run 3 — wiretapped: github-mcp__create_issue -> postgres-mcp__insert_row -> sl
 
 Run 4 — cold vs warm wasmtime timing benchmark of skillc__94c8fb4bdb01 (isolated mock counters):
   virtual tool call via the proxy fast path: {"ok":true,"ts":"ts-4"}
-  cold  (engine + Cranelift compile + execute):  36.12 ms   fuel 4162
-  warm  (cached CompiledSkill, execute only)  :   1.74 ms   fuel 4162
-  the warm path is 20.8x faster than the cold path
+  cold  (engine + Cranelift compile + execute):  38.50 ms   fuel 4162
+  warm  (cached CompiledSkill, execute only)  :    423 µs   fuel 4162
+  the warm path is 91.1x faster than the cold path
   real tool calls executed (warm timing run, isolated counters):
     1. github-mcp/create_issue {"labels":["bug"],"title":"Fix login 4"}
     2. postgres-mcp/insert_row {"author":"user4@acme.com","issue_id":404}
