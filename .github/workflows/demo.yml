@@ -1,0 +1,33 @@
+name: Demo GIF
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  demo:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build skillc-cli
+        run: cargo build -p skillc-cli
+      - name: Render demo GIF
+        uses: charmbracelet/vhs-action@v3
+        with:
+          path: docs/demo.tape
+      - name: Commit and push docs/demo.gif
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/demo.gif
+          if git diff --cached --quiet; then
+            echo "No changes to docs/demo.gif"
+          else
+            git commit -m "docs: update demo.gif"
+            git push origin main
+          fi

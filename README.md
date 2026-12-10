@@ -2,6 +2,8 @@
 
 [![CI](https://github.com/bleedZzzz/skillc/actions/workflows/ci.yml/badge.svg)](https://github.com/bleedZzzz/skillc/actions/workflows/ci.yml)
 
+![skillc demo](docs/demo.gif)
+
 **skillc** is a trace-JIT compiler for MCP (Model Context Protocol) agent tool
 trajectories. It sits between an MCP client and real MCP servers, wiretaps
 repeated tool-call chains, and — once the same trajectory recurs — compiles it
