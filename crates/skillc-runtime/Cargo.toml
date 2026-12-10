@@ -9,7 +9,7 @@ description = "Fuel-metered wasmtime sandbox executing compiled skills with capa
 serde_json = "1"
 skillc-codegen = { path = "../skillc-codegen" }
 skillc-ir = { path = "../skillc-ir" }
-wasmtime = { version = "48.0.11", default-features = false, features = ["cranelift", "runtime", "std"] }
+wasmtime = { version = "51.0.1", default-features = false, features = ["cranelift", "runtime", "std"] }
 
 [dev-dependencies]
 skillc-miner = { path = "../skillc-miner" }
