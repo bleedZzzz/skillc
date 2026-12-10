@@ -1,0 +1,24 @@
+name: Bug Report
+description: Report a bug in skillc
+labels: [bug]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Concise description of the bug and expected behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction
+      description: Steps, command, or minimal MCP trajectory to reproduce.
+      render: shell
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      placeholder: "e.g. skillc v0.1.0, rustc 1.xx, Linux x86_64"

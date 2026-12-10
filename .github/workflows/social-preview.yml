@@ -1,0 +1,34 @@
+name: Social Preview
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  social-preview:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Install librsvg2-bin and imagemagick
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y librsvg2-bin imagemagick
+      - name: Render 1280x640 social preview
+        run: |
+          rsvg-convert -w 1280 -a docs/banner-dark.svg -o /tmp/banner-1280.png
+          convert /tmp/banner-1280.png -background '#16161e' -gravity center -extent 1280x640 docs/social-preview.png
+      - name: Commit and push docs/social-preview.png
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/social-preview.png
+          if git diff --cached --quiet; then
+            echo "No changes to docs/social-preview.png"
+          else
+            git commit -m "docs: update social-preview.png"
+            git push origin main
+          fi

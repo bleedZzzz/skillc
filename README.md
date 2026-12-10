@@ -1,30 +1,44 @@
-# skillc
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/banner-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/banner-light.svg" />
+    <img src="docs/banner-dark.svg" alt="skillc — trace-JIT compiler for MCP agent tool trajectories" width="100%" />
+  </picture>
+</p>
 
-[![CI](https://github.com/bleedZzzz/skillc/actions/workflows/ci.yml/badge.svg)](https://github.com/bleedZzzz/skillc/actions/workflows/ci.yml)
-[![MIT License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![forbid(unsafe_code)](https://img.shields.io/badge/%23!%5Bforbid%28unsafe_code%29%5D-enforced-blueviolet)](crates)
+<p align="center">
+  <a href="https://github.com/bleedZzzz/skillc/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/bleedZzzz/skillc/ci.yml?branch=main&style=flat-square&label=ci&labelColor=1a1b26" alt="CI status" /></a>
+  <a href="https://github.com/bleedZzzz/skillc/releases/tag/v0.1.0"><img src="https://img.shields.io/github/v/release/bleedZzzz/skillc?style=flat-square&label=release&labelColor=1a1b26&color=7aa2f7" alt="Release v0.1.0" /></a>
+  <img src="https://img.shields.io/badge/unsafe-forbidden-10b981?style=flat-square&labelColor=1a1b26" alt="unsafe forbidden" />
+  <img src="https://img.shields.io/badge/sandbox-wasmtime-6366f1?style=flat-square&labelColor=1a1b26" alt="wasmtime sandbox" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-3b82f6?style=flat-square&labelColor=1a1b26" alt="MIT license" /></a>
+</p>
 
-**Pure-Rust trace-JIT compiler: MCP tool trajectories in, sandboxed WebAssembly skills out.**
+<p align="center">
+  <strong>Pure-Rust trace-JIT compiler for MCP agent tool trajectories.</strong><br />
+  <code>skillc</code> wiretaps repeated multi-step tool chains, verifies exact replay equivalence, and compiles them in memory into sandboxed WebAssembly fast paths with fail-closed schema guards.
+</p>
 
-**skillc** is a trace-JIT compiler for MCP (Model Context Protocol) agent tool
-trajectories. It sits between an MCP client and real MCP servers, wiretaps
-repeated tool-call chains, and — once the same trajectory recurs — compiles it
-into a sandboxed WebAssembly skill with a minimal capability allowlist, so the
-next identical request executes as one fast-path call instead of a multi-step
-tool round-trip. Every skill is verified by exact replay against all recorded
-traces before promotion, persisted with fail-closed BLAKE3 integrity checks,
-and deoptimized cleanly (never crashing, never emitting a wire error) the
-moment the upstream's output schema drifts.
+<p align="center">
+  <a href="#overview">Overview</a> ·
+  <a href="#architecture">Architecture</a> ·
+  <a href="#quickstart">Quickstart</a> ·
+  <a href="#security">Security</a> ·
+  <a href="#crates">Crates</a>
+</p>
 
-<p align="center"><img src="docs/demo.gif" alt="skillc live JIT compilation and guard deoptimization demo" width="840" /></p>
+---
 
-## 30-second quickstart
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/flow-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/flow-light.svg" />
+    <img src="docs/flow-dark.svg" alt="skillc pipeline from Wiretap Proxy to Wasmtime Sandbox, latency benchmark, and schema drift guard" width="880" />
+  </picture>
+</p>
 
-```sh
-cargo run -p skillc-cli -- demo
-```
-
-Real captured output (one run; latencies and hashes vary per machine):
+<details>
+<summary>View raw <code>skillc demo</code> terminal output</summary>
 
 ```text
 skillc demo — watch MCP tool trajectories compile into WebAssembly
@@ -66,100 +80,66 @@ Run 5 — schema drift (upstream now returns a string issue_id):
 done — promoted skills: 1 | fast-path hits: 1 | clean deopts: 1 | proxy cache: 1 compiled skill(s), 724 bytes
 ```
 
-## Pipeline
+</details>
+
+## Overview
+
+`skillc` sits between an MCP client and upstream MCP servers over stdio JSON-RPC. When a recurring trajectory matches across runs, the miner lifts literals into symbolic dataflow, emits a compact `.wasm` module purely in memory (`wasm-encoder`), verifies exact trace equivalence by replay, and seals the artifact in `redb` with BLAKE3 integrity checks.
+
+> **Experimental (`v0.1.0`):** Verification proves exact replay equivalence over recorded traces rather than full semantic equivalence on unseen inputs. `IrOp::FormatString` is supported in IR/codegen but not yet synthesized by the miner, and proxy session state is single-process.
+
+## Architecture
 
 ```mermaid
+%%{init: {"theme": "base", "themeVariables": {"primaryColor": "#1a1b26", "primaryTextColor": "#c0caf5", "primaryBorderColor": "#7aa2f7", "lineColor": "#7dcfff", "secondaryColor": "#24283b", "tertiaryColor": "#16161e", "edgeLabelBackground": "#16161e", "fontFamily": "ui-monospace, SFMono-Regular, Menlo, monospace"}}}%%
 flowchart LR
     C[MCP Client] --> P[skillc-proxy]
     P --> M[skillc-miner]
     M --> G[skillc-codegen]
     G --> V[skillc-verify]
-    V --> S[skillc-store<br>redb]
-    S --> R[skillc-runtime<br>wasmtime]
+    V --> S[skillc-store · redb]
+    S --> R[skillc-runtime · wasmtime]
     R --> P
-    P -. wiretapped tool calls .-> U[Upstream MCP servers]
-    R -. sandboxed tool calls .-> U
+    P -. wiretapped calls .-> U[Upstream MCP Servers]
+    R -. sandboxed calls .-> U
 ```
 
-The proxy records every upstream call it forwards. The miner lifts concrete
-literals into symbolic dataflow references, groups structurally identical runs
-by a BLAKE3 hash, and synthesizes a parameterized SSA function once a cluster
-reaches the promotion threshold. The codegen crate emits a raw `.wasm` module
-in memory; the verifier replays every recorded trace in the sandbox and only
-an exact-equivalence candidate is promoted. The store persists the artifact;
-the runtime executes it inside wasmtime with the allowlist taken strictly from
-the persisted record.
+## Quickstart
+
+Run the self-contained Trace-JIT demo (no API keys or external servers required):
+
+```sh
+cargo run -p skillc-cli -- demo
+```
+
+<details>
+<summary>Development &amp; verification commands</summary>
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+</details>
+
+## Security
+
+- **`#![forbid(unsafe_code)]` workspace-wide** — every crate, including IR codegen and the Wasmtime host bridge, compiles with zero `unsafe`.
+- **Zero WASI / ambient authority** — modules receive no filesystem, sockets, or clock; host access goes strictly through `skillc_codegen::abi` JSON handle calls.
+- **IR-derived minimal allowlists** — execution capability is restricted to the exact `server/tool` pairs recorded in the persisted skill and cannot be widened by callers.
+- **Defense-in-depth resource caps** — fuel metering, a 4 MiB linear-memory ceiling (`StoreLimitsBuilder`), and host-side handle count/byte budgets.
+- **Fail-closed BLAKE3 & framing** — every read re-verifies the stored Wasm digest, stdio framing enforces bounded lines (`1 MiB` client / `16 MiB` upstream), and schema-drift guards deoptimize cleanly before downstream steps run.
 
 ## Crates
 
-| Crate            | Responsibility |
-| ---------------- | -------------- |
-| `skillc-ir`      | Typed SSA workflow IR (forward-only block DAG) with a dominance-checking validator. |
-| `skillc-miner`   | Trace normalization: literal lifting, structural BLAKE3 hashing, cross-run generalization into IR. |
-| `skillc-codegen` | In-memory IR → WebAssembly compiler (wasm-encoder only, no external toolchain) and the host ABI contract. |
-| `skillc-verify`  | Promotion gate: replay every recorded trace in the sandbox and require 100% call/argument/output equivalence. |
-| `skillc-store`   | Embedded `redb` persistence for skills and traces with fail-closed BLAKE3 integrity on write and read. |
-| `skillc-runtime` | Sandboxed synchronous wasmtime executor: fuel metering, memory caps, host-handle budgets, no ambient authority. |
-| `skillc-proxy`   | Bidirectional MCP JSON-RPC stdio proxy: wiretapping, session commit, auto-promotion, `skillc__*` fast-path tools. |
-| `skillc-cli`     | `skillc` binary: `demo`, `wrap` (run the proxy in front of real servers), `list`, `inspect`, `revoke`. |
-
-## Security & verification guarantees
-
-- **`#![forbid(unsafe_code)]` in every crate** — the entire workspace, including
-  the codegen and runtime paths, compiles with no unsafe blocks.
-- **Zero WASI / zero ambient capabilities** — compiled modules get no
-  filesystem, no sockets, no clock. The only way out is the fixed set of
-  `"env"` host functions defined by `skillc_codegen::abi`, each backed by a
-  per-execution handle table of JSON values.
-- **Derived minimal tool allowlists** — a skill's capability allowlist is
-  computed from its IR (exactly the `server/tool` pairs it calls) and taken
-  strictly from the persisted record at execution time; the caller cannot
-  widen it.
-- **Resource caps enforced in depth** — wasmtime fuel metering per execution,
-  a 4 MiB linear-memory cap via `StoreLimitsBuilder`, and a host-side handle
-  budget (count and estimated JSON bytes) that guest-visible memory caps
-  cannot be bypassed through.
-- **Fail-closed BLAKE3 on-disk integrity** — promotion refuses to write unless
-  the digest matches, and every load re-hashes the stored bytes; a single
-  tampered byte surfaces as an integrity error instead of executing.
-- **Cancel-safe bounded JSON-RPC framing** — newline frames are read under a
-  hard byte cap (default 1 MiB client-side, 16 MiB upstream-side); oversized
-  frames are drained and rejected, an oversized child line terminates the read
-  loop fail-closed, and the stateful reader survives `select!` cancellation
-  without desyncing the stream.
-- **Structured schema-drift deopt** — guards compiled into the Wasm check each
-  extracted value's observed JSON type; drift produces a clean, structured
-  deopt (no crash, no RPC error) and upstream steps after the guard never run.
-
-## Current scope & limitations
-
-- **v0.1.0 is experimental.** The design is exercised end-to-end by the demo
-  and the test suite, but it has not been hardened against adversarial MCP
-  clients or upstreams beyond the guarantees listed above.
-- **Per-trace replay equivalence, not semantic equivalence.** The verifier
-  proves that a candidate reproduces every *recorded* trace exactly — same
-  calls, same arguments, same output. It does not prove the skill computes the
-  same function as the trajectory for unobserved inputs; a skill that passes
-  verification can still be wrong on inputs the trace never exercised.
-- **No `FormatString` mining yet.** The IR and codegen fully support
-  `IrOp::FormatString`, but the miner does not synthesize it from traces, so
-  trajectories that build strings by interpolating extracted values are
-  currently not promotable as-is.
-- Single-process, in-memory session state; the proxy is not a distributed or
-  multi-tenant service.
-
-## Development
-
-```sh
-cargo fmt --all -- --check                          # formatting
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace                              # includes the stdio end-to-end test
-cargo run -p skillc-cli -- demo                     # the showcase above
-```
-
-CI runs all four on every push and pull request (see
-`.github/workflows/ci.yml`).
-
-## License
-
-MIT — see [LICENSE](LICENSE).
+| Crate | Responsibility |
+| :--- | :--- |
+| [`skillc-ir`](crates/skillc-ir) | Typed SSA workflow IR (forward-only block DAG) with dominance validation. |
+| [`skillc-miner`](crates/skillc-miner) | Trace normalization: literal lifting, structural BLAKE3 hashing, IR synthesis. |
+| [`skillc-codegen`](crates/skillc-codegen) | Pure-Rust in-memory IR-to-Wasm emitter (`wasm-encoder`) and host ABI contract. |
+| [`skillc-verify`](crates/skillc-verify) | Promotion gate requiring 100% sandboxed replay call, argument, and output equivalence. |
+| [`skillc-store`](crates/skillc-store) | Embedded `redb` persistence for traces and skills with fail-closed BLAKE3 checks. |
+| [`skillc-runtime`](crates/skillc-runtime) | Sandboxed Wasmtime executor enforcing fuel, memory, handle, and allowlist bounds. |
+| [`skillc-proxy`](crates/skillc-proxy) | Cancel-safe MCP stdio JSON-RPC proxy: wiretapping, promotion, `skillc__*` fast path. |
+| [`skillc-cli`](crates/skillc-cli) | `skillc` CLI: `demo`, `wrap`, `list`, `inspect`, and `revoke`. |

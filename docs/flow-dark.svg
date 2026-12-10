@@ -1,0 +1,158 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="300" viewBox="0 0 920 300" role="img" aria-labelledby="flow-title flow-desc">
+  <title id="flow-title">skillc trace-JIT pipeline, latency benchmark, and schema drift guard (dark)</title>
+  <desc id="flow-desc">Four-stage trace-JIT pipeline from Wiretap Proxy to Wasmtime Sandbox (724 B), cold Cranelift versus warm Wasmtime latency comparison, and fail-closed schema drift guard.</desc>
+  <style>
+    .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    @keyframes flowDash {
+      from { stroke-dashoffset: 24; }
+      to { stroke-dashoffset: 0; }
+    }
+    @keyframes nodeGlow {
+      0%, 100% { opacity: 0.35; }
+      50% { opacity: 1; }
+    }
+    @keyframes guardPulse {
+      0%, 100% { opacity: 0.55; }
+      50% { opacity: 1; }
+    }
+    .pulse-line {
+      stroke-dasharray: 6 18;
+      animation: flowDash 1.4s linear infinite;
+    }
+    .dot-pulse {
+      animation: nodeGlow 2.4s ease-in-out infinite;
+    }
+    .guard-pulse {
+      animation: guardPulse 2.2s ease-in-out infinite;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .pulse-line, .dot-pulse, .guard-pulse { animation: none; }
+    }
+  </style>
+
+  <!-- Outer canvas -->
+  <rect x="1" y="1" width="918" height="298" rx="18" fill="#16161e" stroke="#292e42" stroke-width="1.5"/>
+
+  <!-- Section header -->
+  <text x="22" y="27" class="mono" font-size="10.5" font-weight="600" letter-spacing="1.2" fill="#787c99">LIVE TRACE-JIT PIPELINE</text>
+  <text x="898" y="27" text-anchor="end" class="mono" font-size="10.5" fill="#787c99">github -&gt; postgres -&gt; slack</text>
+
+  <!-- Top Pipeline Nodes -->
+  
+  <g>
+    <rect x="20" y="40" width="208" height="80" rx="12" fill="#1a1b26" stroke="#3b4261" stroke-width="1.5"/>
+    <rect x="32" y="40.5" width="184" height="3" rx="1.5" fill="#7aa2f7" opacity="0.9"/>
+    <circle cx="35" cy="60" r="3.5" fill="#7aa2f7" class="dot-pulse" style="animation-delay:0s"/>
+    <rect x="156" y="50" width="60" height="18" rx="9" fill="#222a45"/>
+    <text x="186" y="62.5" text-anchor="middle" class="mono" font-size="9.5" font-weight="600" fill="#7aa2f7">capture</text>
+    <text x="32" y="86" class="sans" font-size="11.5" font-weight="700" fill="#c0caf5">1. Wiretap Proxy</text>
+    <text x="32" y="106" class="mono" font-size="10" fill="#a9b1d6">Record MCP stdio</text>
+  </g>
+  <g>
+    <rect x="244" y="40" width="208" height="80" rx="12" fill="#1a1b26" stroke="#3b4261" stroke-width="1.5"/>
+    <rect x="256" y="40.5" width="184" height="3" rx="1.5" fill="#7dcfff" opacity="0.9"/>
+    <circle cx="259" cy="60" r="3.5" fill="#7dcfff" class="dot-pulse" style="animation-delay:0.45s"/>
+    <rect x="380" y="50" width="60" height="18" rx="9" fill="#1c2f40"/>
+    <text x="410" y="62.5" text-anchor="middle" class="mono" font-size="9.5" font-weight="600" fill="#7dcfff">cluster</text>
+    <text x="256" y="86" class="sans" font-size="11.5" font-weight="700" fill="#c0caf5">2. Trace Miner &amp; IR</text>
+    <text x="256" y="106" class="mono" font-size="10" fill="#a9b1d6">Lift literals -&gt; SSA</text>
+  </g>
+  <g>
+    <rect x="468" y="40" width="208" height="80" rx="12" fill="#1a1b26" stroke="#3b4261" stroke-width="1.5"/>
+    <rect x="480" y="40.5" width="184" height="3" rx="1.5" fill="#7aa2f7" opacity="0.9"/>
+    <circle cx="483" cy="60" r="3.5" fill="#7aa2f7" class="dot-pulse" style="animation-delay:0.9s"/>
+    <rect x="604" y="50" width="60" height="18" rx="9" fill="#222a45"/>
+    <text x="634" y="62.5" text-anchor="middle" class="mono" font-size="9.5" font-weight="600" fill="#7aa2f7">verify</text>
+    <text x="480" y="86" class="sans" font-size="11.5" font-weight="700" fill="#c0caf5">3. Replay Verify + BLAKE3</text>
+    <text x="480" y="106" class="mono" font-size="10" fill="#a9b1d6">100% trace equiv · seal</text>
+  </g>
+  <g>
+    <rect x="692" y="40" width="208" height="80" rx="12" fill="#1a1b26" stroke="#3b4261" stroke-width="1.5"/>
+    <rect x="704" y="40.5" width="184" height="3" rx="1.5" fill="#9ece6a" opacity="0.9"/>
+    <circle cx="707" cy="60" r="3.5" fill="#9ece6a" class="dot-pulse" style="animation-delay:1.35s"/>
+    <rect x="828" y="50" width="60" height="18" rx="9" fill="#1e3028"/>
+    <text x="858" y="62.5" text-anchor="middle" class="mono" font-size="9.5" font-weight="600" fill="#9ece6a">fast-path</text>
+    <text x="704" y="86" class="sans" font-size="11.5" font-weight="700" fill="#c0caf5">4. Wasmtime Sandbox (724 B)</text>
+    <text x="704" y="106" class="mono" font-size="10" fill="#a9b1d6">Minimal allowlist · no WASI</text>
+  </g>
+
+  <!-- Animated Pipeline Connectors -->
+  
+  <g>
+    <line x1="228" y1="80" x2="241" y2="80" stroke="#3b4261" stroke-width="2" stroke-linecap="round"/>
+    <line x1="228" y1="80" x2="241" y2="80" stroke="#7dcfff" stroke-width="2.2" stroke-linecap="round" class="pulse-line" style="animation-delay:0s"/>
+    <path d="M237 75.5 L242.5 80 L237 84.5" fill="none" stroke="#7dcfff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <g>
+    <line x1="452" y1="80" x2="465" y2="80" stroke="#3b4261" stroke-width="2" stroke-linecap="round"/>
+    <line x1="452" y1="80" x2="465" y2="80" stroke="#7dcfff" stroke-width="2.2" stroke-linecap="round" class="pulse-line" style="animation-delay:0.25s"/>
+    <path d="M461 75.5 L466.5 80 L461 84.5" fill="none" stroke="#7dcfff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <g>
+    <line x1="676" y1="80" x2="689" y2="80" stroke="#3b4261" stroke-width="2" stroke-linecap="round"/>
+    <line x1="676" y1="80" x2="689" y2="80" stroke="#9ece6a" stroke-width="2.2" stroke-linecap="round" class="pulse-line" style="animation-delay:0.5s"/>
+    <path d="M685 75.5 L690.5 80 L685 84.5" fill="none" stroke="#9ece6a" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+
+  <!-- Bottom Comparison Strip -->
+  <!-- Left Card: Latency Benchmark -->
+  <g>
+    <rect x="20" y="138" width="430" height="142" rx="13" fill="#1a1b26" stroke="#292e42" stroke-width="1.5"/>
+    <text x="36" y="162" class="mono" font-size="10.5" font-weight="700" letter-spacing="1" fill="#787c99">LATENCY BENCHMARK</text>
+    <rect x="256" y="147" width="178" height="22" rx="11" fill="#1e3028" stroke="#9ece6a" stroke-width="1"/>
+    <text x="345" y="161.5" text-anchor="middle" class="mono" font-size="10" font-weight="600" fill="#9ece6a">Order-of-magnitude speedup</text>
+
+    <!-- Cold Cranelift bar -->
+    <text x="36" y="196" class="sans" font-size="12" font-weight="600" fill="#a9b1d6">Cold Cranelift</text>
+    <rect x="148" y="185" width="210" height="14" rx="7" fill="#24283b"/>
+    <rect x="148" y="185" width="210" height="14" rx="7" fill="#7aa2f7" opacity="0.78"/>
+    <text x="434" y="196" text-anchor="end" class="mono" font-size="11.5" font-weight="600" fill="#c0caf5">~26–38 ms</text>
+
+    <!-- Warm Wasmtime bar (proportional ~1/60th) -->
+    <text x="36" y="230" class="sans" font-size="12" font-weight="600" fill="#c0caf5">Warm Wasmtime</text>
+    <rect x="148" y="219" width="210" height="14" rx="7" fill="#24283b"/>
+    <rect x="148" y="219" width="6" height="14" rx="3" fill="#9ece6a"/>
+    <circle cx="154" cy="226" r="4" fill="#9ece6a" class="dot-pulse"/>
+    <text x="434" y="230" text-anchor="end" class="mono" font-size="11.5" font-weight="700" fill="#9ece6a">~400 µs</text>
+
+    <line x1="36" y1="248" x2="434" y2="248" stroke="#292e42" stroke-width="1"/>
+    <text x="36" y="266" class="mono" font-size="10" fill="#787c99">Cached CompiledSkill skips engine setup &amp; Cranelift JIT</text>
+  </g>
+
+  <!-- Right Card: Schema Drift Guard -->
+  <g>
+    <rect x="470" y="138" width="430" height="142" rx="13" fill="#1a1b26" stroke="#292e42" stroke-width="1.5"/>
+    <text x="486" y="162" class="mono" font-size="10.5" font-weight="700" letter-spacing="1" fill="#787c99">SCHEMA DRIFT GUARD</text>
+    <rect x="784" y="147" width="100" height="22" rx="11" fill="#321e28" stroke="#f7768e" stroke-width="1"/>
+    <text x="834" y="161.5" text-anchor="middle" class="mono" font-size="10" font-weight="600" fill="#f7768e">Fail-Closed</text>
+
+    <!-- Step 0 Drift -->
+    <rect x="486" y="184" width="114" height="52" rx="9" fill="#31281d" stroke="#e0af68" stroke-width="1.3"/>
+    <text x="543" y="206" text-anchor="middle" class="sans" font-size="11.5" font-weight="700" fill="#c0caf5">Step 0 Drift</text>
+    <text x="543" y="223" text-anchor="middle" class="mono" font-size="9.5" fill="#e0af68">$.issue_id != Num</text>
+
+    <!-- Connector 1 -->
+    <line x1="600" y1="210" x2="622" y2="210" stroke="#e0af68" stroke-width="1.8" opacity="0.4"/>
+    <line x1="600" y1="210" x2="622" y2="210" stroke="#e0af68" stroke-width="2" class="pulse-line"/>
+    <path d="M617 206 L623 210 L617 214" fill="none" stroke="#e0af68" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <!-- Fail-Closed Deopt -->
+    <rect x="624" y="184" width="126" height="52" rx="9" fill="#321e28" stroke="#f7768e" stroke-width="1.4"/>
+    <text x="687" y="206" text-anchor="middle" class="sans" font-size="11.5" font-weight="700" fill="#c0caf5">Fail-Closed Deopt</text>
+    <text x="687" y="223" text-anchor="middle" class="mono" font-size="9.5" fill="#f7768e">Structured halt</text>
+
+    <!-- Halted Connector -->
+    <line x1="750" y1="210" x2="768" y2="210" stroke="#3b4261" stroke-width="1.6" stroke-dasharray="3 3"/>
+    <circle cx="759" cy="210" r="6" fill="#321e28" stroke="#f7768e" stroke-width="1.2" class="guard-pulse"/>
+    <path d="M756.5 207.5 L761.5 212.5 M761.5 207.5 L756.5 212.5" stroke="#f7768e" stroke-width="1.5" stroke-linecap="round"/>
+
+    <!-- 0 Downstream Calls -->
+    <rect x="768" y="184" width="118" height="52" rx="9" fill="#1e3028" stroke="#9ece6a" stroke-width="1.3"/>
+    <text x="827" y="206" text-anchor="middle" class="sans" font-size="10.5" font-weight="700" fill="#c0caf5">0 Downstream Calls</text>
+    <text x="827" y="223" text-anchor="middle" class="mono" font-size="9.5" fill="#9ece6a">Steps 1–2 skipped</text>
+
+    <line x1="486" y1="248" x2="884" y2="248" stroke="#292e42" stroke-width="1"/>
+    <text x="486" y="266" class="mono" font-size="10" fill="#787c99">Guard fires after step 0 — zero crash, zero RPC error</text>
+  </g>
+</svg>
