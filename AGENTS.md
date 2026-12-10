@@ -2,7 +2,6 @@
 
 ## Project
 `skillc` — pure-Rust Trace-JIT compiler from MCP agent tool trajectories to WebAssembly.
-Full architecture lives in `docs/skillc_full_architecture_master_plan.md`. Read only the section relevant to the current task.
 
 ## Commands
 - Check: `cargo check --workspace`
