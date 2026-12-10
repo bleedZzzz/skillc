@@ -177,7 +177,7 @@ pub async fn promote_workflow(proxy: &skillc_proxy::Proxy, runs: usize) -> Strin
     for run in 1..runs {
         run_workflow(proxy, run).await;
         assert_eq!(
-            proxy.commit_session().expect("commit succeeds"),
+            proxy.commit_session().await.expect("commit succeeds"),
             None,
             "no promotion before the threshold"
         );
@@ -185,6 +185,7 @@ pub async fn promote_workflow(proxy: &skillc_proxy::Proxy, runs: usize) -> Strin
     run_workflow(proxy, runs).await;
     proxy
         .commit_session()
+        .await
         .expect("final commit succeeds")
         .expect("the final commit promotes")
 }

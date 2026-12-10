@@ -246,16 +246,16 @@ async fn idle_session_commits_and_promotes_without_explicit_hook() {
     tokio::time::advance(Duration::from_secs(31)).await;
     // Idle past the threshold: run 1 commits (one cluster run, below the
     // promotion threshold), so no promotion yet.
-    assert_eq!(proxy.commit_session_if_idle().expect("idle commit"), None);
+    assert_eq!(proxy.commit_session_if_idle().await.expect("idle commit"), None);
 
     run_workflow(&proxy, 2).await;
     tokio::time::advance(Duration::from_secs(31)).await;
-    assert_eq!(proxy.commit_session_if_idle().expect("idle commit"), None);
+    assert_eq!(proxy.commit_session_if_idle().await.expect("idle commit"), None);
 
     // The third idle-committed run crosses the threshold.
     run_workflow(&proxy, 3).await;
     tokio::time::advance(Duration::from_secs(31)).await;
-    let promoted = proxy.commit_session_if_idle().expect("idle commit");
+    let promoted = proxy.commit_session_if_idle().await.expect("idle commit");
     assert!(promoted.is_some(), "the idle trigger must promote the third run");
     assert_eq!(store.list_skills().unwrap().len(), 1);
 }
@@ -317,4 +317,22 @@ async fn fast_path_compiles_once_and_reuses_the_cached_skill() {
     );
     let record = harness.store.load_skill(&hash).expect("skill loads");
     assert_eq!((record.hit_count, record.deopt_count), (2, 0));
+}
+
+/// M-2 regression: promotion (mining → verify → Cranelift compile → store)
+/// is offloaded to the blocking pool. This test drives a full promotion on
+/// an explicit single-threaded runtime, where any accidental
+/// `block_in_place` on the serve thread would panic instead of completing.
+#[tokio::test(flavor = "current_thread")]
+async fn promotion_compiles_off_the_async_thread() {
+    let harness = harness(3, json!({ "issue_id": 404, "url": "https://git.example/x/404" }));
+    let hash = promote_workflow(&harness.proxy, 3).await;
+    let skills = harness.store.list_skills().expect("list_skills");
+    assert_eq!(skills.len(), 1);
+    assert_eq!(hash, skills[0].structural_hash, "the promoted hash is returned");
+    assert_eq!(
+        harness.store.list_traces(&hash, 10).expect("list_traces").len(),
+        3,
+        "all runs are still persisted"
+    );
 }

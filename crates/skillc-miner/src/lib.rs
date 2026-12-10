@@ -143,12 +143,17 @@ impl Miner {
         }
         cluster.promoted = true;
         let output = synthesize(&cluster.runs)?;
-        Ok(Some(PromotedCandidate {
+        let candidate = PromotedCandidate {
             hash,
             function: output.function,
             traces: cluster.traces.clone(),
             replay_inputs: output.replay_inputs,
-        }))
+        };
+        // Memory cap: the promoted runs now live in the store's trace log;
+        // retaining them here let an in-memory cluster grow without bound.
+        cluster.traces.clear();
+        cluster.runs.clear();
+        Ok(Some(candidate))
     }
 }
 

@@ -269,3 +269,31 @@ fn promotion_happens_exactly_once() {
     assert!(miner.observe(&two_step_trace(403)).unwrap().is_some());
     assert_eq!(miner.observe(&two_step_trace(404)).unwrap(), None);
 }
+
+/// M-1 regression: once a cluster promotes, its retained in-memory traces
+/// and runs are released — they persist in the store's audit log instead,
+/// and an unbounded `Miner` must not keep them alive forever.
+#[test]
+fn promotion_releases_the_clusters_retained_history() {
+    let mut miner = Miner::new(MinerConfig::default());
+    assert!(miner
+        .observe(&two_step_trace(1))
+        .expect("observe")
+        .is_none());
+    assert!(miner
+        .observe(&two_step_trace(2))
+        .expect("observe")
+        .is_none());
+    let candidate = miner
+        .observe(&two_step_trace(3))
+        .expect("observe")
+        .expect("third run promotes");
+    assert_eq!(candidate.traces.len(), 3, "the candidate still carries all runs");
+
+    assert!(
+        miner.clusters.values().all(|cluster| cluster.traces.is_empty() && cluster.runs.is_empty()),
+        "promoted clusters must release their retained history"
+    );
+    // The promoted flag still suppresses re-promotion after the clear.
+    assert!(miner.observe(&two_step_trace(4)).expect("observe").is_none());
+}

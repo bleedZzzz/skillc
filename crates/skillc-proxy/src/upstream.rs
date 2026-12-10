@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use std::io;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout};
 use tokio::sync::oneshot;
 
@@ -69,6 +69,10 @@ pub trait UpstreamServer: Send + Sync + 'static {
     ) -> UpstreamFuture<'_, Result<Value, UpstreamError>>;
 }
 
+/// Hard cap on one upstream response frame: a compromised or buggy child
+/// must not be able to exhaust proxy memory through its stdout.
+pub const MAX_UPSTREAM_FRAME_BYTES: usize = 16 * 1024 * 1024;
+
 /// Waiting callers of one in-flight upstream request, keyed by request id.
 type PendingMap = Arc<std::sync::Mutex<HashMap<i64, oneshot::Sender<Result<Value, UpstreamError>>>>>;
 
@@ -118,7 +122,7 @@ impl StdioUpstream {
         })?;
 
         let pending: PendingMap = Arc::new(Mutex::new(HashMap::new()));
-        tokio::spawn(read_loop(BufReader::new(stdout), Arc::clone(&pending)));
+        tokio::spawn(read_loop(BufReader::new(stdout), Arc::clone(&pending), MAX_UPSTREAM_FRAME_BYTES));
 
         let upstream = Self {
             stdin: tokio::sync::Mutex::new(stdin),
@@ -184,17 +188,26 @@ fn mcp_initialize_params() -> Value {
 }
 
 /// Read the child's stdout forever, routing responses to pending callers.
-async fn read_loop(
-    mut reader: BufReader<ChildStdout>,
+///
+/// Every line is read through the bounded frame reader: an oversized line is
+/// drained and **terminates the loop fail-closed** — the child has already
+/// violated the memory cap, so no further output is trusted; pending callers
+/// resolve through their request timeouts instead of being handed unbounded
+/// data.
+async fn read_loop<R>(
+    mut reader: R,
     pending: PendingMap,
-) {
+    max_frame_bytes: usize,
+) where
+    R: tokio::io::AsyncBufRead + Unpin + Send,
+{
     loop {
-        let mut line = String::new();
-        match reader.read_line(&mut line).await {
-            Ok(0) | Err(_) => return,
-            Ok(_) => {}
-        }
-        let Ok(message) = serde_json::from_str::<Value>(line.trim()) else {
+        let line = match crate::rpc::read_frame(&mut reader, max_frame_bytes).await {
+            Ok(Some(line)) => line,
+            // EOF, I/O failure, or an oversized frame: stop serving output.
+            Ok(None) | Err(_) => return,
+        };
+        let Ok(message) = serde_json::from_slice::<Value>(&line) else {
             continue;
         };
         // Only responses carry an id; notifications are ignored.
@@ -259,5 +272,66 @@ impl UpstreamServer for StdioUpstream {
             )
             .await
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// H-1 regression: the read loop must cap child stdout line size. An
+    /// oversized line terminates the loop fail-closed — the response that
+    /// follows it is never routed, and the caller is left to its timeout.
+    /// With the old unbounded `read_line`, the trailing response *was*
+    /// routed after silently buffering the oversized line.
+    #[tokio::test]
+    async fn oversized_upstream_line_terminates_the_read_loop_fail_closed() {
+        let (tx, mut rx) = oneshot::channel();
+        let pending: PendingMap = Arc::new(Mutex::new(HashMap::from([(1i64, tx)])));
+        // 64-byte oversized line (cap 32), then a valid response for id 1.
+        let mut data = vec![b'x'; 64];
+        data.push(b'\n');
+        data.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ok\":true}}\n");
+
+        read_loop(data.as_slice(), Arc::clone(&pending), 32).await;
+
+        assert!(
+            pending.lock().expect("pending map").contains_key(&1),
+            "the response after the oversized frame must never be routed"
+        );
+        assert!(
+            rx.try_recv().is_err(),
+            "no value may reach the waiting caller: {rx:?}"
+        );
+    }
+
+    /// Well-formed responses within the cap are routed to their callers.
+    #[tokio::test]
+    async fn in_bounds_responses_are_routed() {
+        let (tx, rx) = oneshot::channel();
+        let pending: PendingMap = Arc::new(Mutex::new(HashMap::from([(7i64, tx)])));
+        let data: &[u8] =
+            b"{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"row\":9001}}\nignore-me-no-id\n";
+
+        read_loop(data, Arc::clone(&pending), MAX_UPSTREAM_FRAME_BYTES).await;
+
+        let reply = rx.await.expect("caller notified").expect("rpc result");
+        assert_eq!(reply, serde_json::json!({ "row": 9001 }));
+        assert!(
+            !pending.lock().expect("pending map").contains_key(&7),
+            "the routed entry must be removed from the pending map"
+        );
+    }
+
+    /// A garbage (non-JSON) line is skipped; the loop keeps serving.
+    #[tokio::test]
+    async fn garbage_lines_are_skipped() {
+        let (tx, rx) = oneshot::channel();
+        let pending: PendingMap = Arc::new(Mutex::new(HashMap::from([(1i64, tx)])));
+        let data: &[u8] = b"not json\n{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":42}\n";
+
+        read_loop(data, Arc::clone(&pending), MAX_UPSTREAM_FRAME_BYTES).await;
+
+        assert_eq!(rx.await.expect("caller notified").expect("rpc result"), serde_json::json!(42));
     }
 }

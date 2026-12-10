@@ -238,10 +238,43 @@ fn list_summaries_and_revoke() {
     assert!(summary.last_used_unix.is_none());
 
     let hash = alpha.structural_hash.to_hex().to_string();
+    store.append_trace(&hash, &chain_run("Fix login Z", "zoe@acme.com", json!(409), 9009, "ts-z")).unwrap();
     store.revoke_skill(&hash).unwrap();
     assert!(matches!(store.load_skill(&hash), Err(StoreError::NotFound)));
     assert!(matches!(store.revoke_skill(&hash), Err(StoreError::NotFound)));
     assert_eq!(store.list_skills().unwrap().len(), 1);
+    // M-1: the trace log is purged together with the revoked skill.
+    assert!(store.list_traces(&hash, 10).unwrap().is_empty());
+}
+
+/// M-1 regression: the per-hash trace log is capped at
+/// [`MAX_TRACES_PER_SKILL`]; the oldest records beyond the cap are dropped
+/// and the database cannot grow without bound on one skill.
+#[test]
+fn trace_log_is_capped_per_hash() {
+    let (_dir, store) = SkillStore::ephemeral();
+    let hash = blake3::hash(b"capped").to_hex().to_string();
+    for index in 0..(super::MAX_TRACES_PER_SKILL as u32 + 5) {
+        let trace = Trace {
+            trigger: json!({ "n": index }),
+            steps: vec![ToolCall {
+                server: "github-mcp".into(),
+                tool: "create_issue".into(),
+                arguments: json!({ "n": index }),
+                output: json!({ "id": index }),
+                success: true,
+            }],
+        };
+        store.append_trace(&hash, &trace).unwrap();
+    }
+    let all = store.list_traces(&hash, super::MAX_TRACES_PER_SKILL * 2).unwrap();
+    assert_eq!(all.len(), super::MAX_TRACES_PER_SKILL, "log length is capped");
+    // The *newest* records survive; the oldest five were dropped.
+    assert_eq!(all[0].trace.trigger, json!({ "n": 5 }));
+    assert_eq!(all.last().unwrap().trace.trigger, json!({ "n": super::MAX_TRACES_PER_SKILL as u32 + 4 }));
+    // A different hash's log is unaffected.
+    let other = blake3::hash(b"other").to_hex().to_string();
+    assert!(store.list_traces(&other, 5).unwrap().is_empty());
 }
 
 #[test]

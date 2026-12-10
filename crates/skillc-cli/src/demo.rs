@@ -227,7 +227,7 @@ pub async fn run() -> Result<String, String> {
             chain.push(name);
         }
         out.push_str(&format!("Run {run} — wiretapped: {}\n", chain.join(" -> ")));
-        match proxy.commit_session().map_err(|error| error.to_string())? {
+        match proxy.commit_session().await.map_err(|error| error.to_string())? {
             Some(hash) => {
                 let record = store.load_skill(&hash).map_err(|error| error.to_string())?;
                 out.push_str(&format!(

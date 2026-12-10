@@ -87,6 +87,11 @@ pub struct TraceRecord {
     pub trace: Trace,
 }
 
+/// Maximum recorded traces retained per skill: the append-only audit log is
+/// capped so sustained traffic cannot grow the database without bound; the
+/// oldest records beyond the cap are dropped.
+pub const MAX_TRACES_PER_SKILL: usize = 100;
+
 /// Why a store operation failed.
 #[derive(Debug)]
 pub enum StoreError {
@@ -298,8 +303,9 @@ impl SkillStore {
         Ok(())
     }
 
-    /// Delete a promoted skill. [`StoreError::NotFound`] if absent. The
-    /// trace audit log is deliberately kept: it is history, not state.
+    /// Delete a promoted skill and its recorded trace log. [`StoreError::
+    /// NotFound`] if absent. Traces are purged with the skill so a revoked
+    /// skill leaves no unbounded, uncapped history behind.
     pub fn revoke_skill(&self, structural_hash: &str) -> Result<(), StoreError> {
         let key = canonical_hash(structural_hash)?;
         let txn = self.db.begin_write().map_err(db)?;
@@ -308,6 +314,8 @@ impl SkillStore {
             if table.remove(key.as_str()).map_err(db)?.is_none() {
                 return Err(StoreError::NotFound);
             }
+            // Purge the trace audit log with the skill.
+            txn.open_table(TRACES).map_err(db)?.remove(key.as_str()).map_err(db)?;
         }
         txn.commit().map_err(db)?;
         Ok(())
@@ -331,6 +339,11 @@ impl SkillStore {
                 structural_hash: key.clone(),
                 trace: trace.clone(),
             });
+            // Cap the log per hash: drop the oldest records beyond the cap.
+            if records.len() > MAX_TRACES_PER_SKILL {
+                let excess = records.len() - MAX_TRACES_PER_SKILL;
+                records.drain(..excess);
+            }
             table.insert(key.as_str(), encode(&records).as_slice()).map_err(db)?;
         }
         txn.commit().map_err(db)?;

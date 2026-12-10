@@ -35,9 +35,12 @@ pub fn parse_server_spec(spec: &str) -> Result<ServerSpec, String> {
     if name.is_empty() {
         return Err(format!("invalid --server spec '{spec}': empty server name"));
     }
-    if name == "skillc" || name.starts_with("skillc__") {
+    // Any `skillc…` name (any case) or any name containing `__` collides
+    // with the `server__tool` split or the virtual `skillc__*` namespace.
+    // Same rule `Proxy::new` enforces; checked here for an early, clear error.
+    if name.to_ascii_lowercase().starts_with("skillc") || name.contains("__") {
         return Err(format!(
-            "reserved upstream server name '{name}': its tools would collide with virtual skillc__* tools"
+            "reserved upstream server name '{name}': names starting with 'skillc' (any case) or containing \"__\" would collide with the server__tool and skillc__* tool namespaces"
         ));
     }
     let command: Vec<String> = rest.split_whitespace().map(str::to_owned).collect();
@@ -78,4 +81,23 @@ pub async fn run(servers: &[ServerSpec], db: &Path, idle_ms: Option<u64>) -> Res
     );
     eprintln!("skillc wrap: serving MCP JSON-RPC on stdin/stdout (Ctrl+C to stop)");
     serve_stdio(proxy).await.map_err(|error| format!("stdio serve failed: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// L-6 regression: names that would collide with the `server__tool` or
+    /// `skillc__*` namespaces are rejected, case-insensitively; clean names
+    /// parse.
+    #[test]
+    fn reserved_or_ambiguous_server_names_are_rejected() {
+        for spec in ["SKILLC:foo", "skillc:foo", "SkillC:foo", "skillc__x:foo", "we__ird:foo"] {
+            let error = parse_server_spec(spec).expect_err("must be rejected");
+            assert!(error.contains("reserved"), "{spec}: {error}");
+        }
+        let ok = parse_server_spec("github:foo bar baz").expect("clean name parses");
+        assert_eq!(ok.name.as_str(), "github");
+        assert_eq!(ok.command, vec!["foo", "bar", "baz"]);
+    }
 }

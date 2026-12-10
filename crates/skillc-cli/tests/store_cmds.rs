@@ -123,6 +123,7 @@ fn revoke_removes_the_skill_and_frees_its_prefix() {
     // The prefix no longer resolves, and a second revoke fails.
     assert!(resolve_hash(&store, &hash[..8]).is_err());
     assert!(revoke_skill(&store, &hash).is_err());
-    // The trace audit log is deliberately kept after a revoke.
+    // The trace audit log is purged together with the skill (M-1).
     assert!(inspect_skill(&store, &hash).is_err());
+    assert!(store.list_traces(&hash, 10).unwrap().is_empty());
 }

@@ -13,13 +13,24 @@ use skillc_runtime::{
 };
 use skillc_store::{SkillStore, SkillSummary, StoreError};
 use skillc_verify::{VerifyConfig, VerifyError};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::broadcast;
 
 /// Prefix of every virtual compiled-skill tool name.
 pub const SKILL_TOOL_PREFIX: &str = "skillc__";
+
+/// Default cap on one trace session's recorded steps: a client that never
+/// idles and never commits must not be able to grow the session forever.
+pub const DEFAULT_MAX_SESSION_STEPS: usize = 10_000;
+
+/// Default cap on the in-memory log of skill-executed upstream calls.
+pub const DEFAULT_MAX_EXECUTION_LOG: usize = 1_000;
+
+/// Default cap on the fast-path compiled-skill cache (one wasmtime engine
+/// plus module per entry).
+pub const DEFAULT_MAX_COMPILED_CACHE: usize = 128;
 
 /// Proxy tuning.
 #[derive(Debug, Clone)]
@@ -29,11 +40,18 @@ pub struct ProxyConfig {
     /// Commit a trace session once it has been idle this long. `None`
     /// disables the idle trigger (explicit commits still work).
     pub idle_after: Option<Duration>,
+    /// Cap on one trace session's recorded steps; further steps are not
+    /// recorded (the session still serves calls).
+    pub max_session_steps: usize,
 }
 
 impl Default for ProxyConfig {
     fn default() -> Self {
-        Self { max_frame_bytes: rpc::DEFAULT_MAX_FRAME_BYTES, idle_after: None }
+        Self {
+            max_frame_bytes: rpc::DEFAULT_MAX_FRAME_BYTES,
+            idle_after: None,
+            max_session_steps: DEFAULT_MAX_SESSION_STEPS,
+        }
     }
 }
 
@@ -106,8 +124,9 @@ pub struct Proxy {
     session: Mutex<Option<Session>>,
     config: ProxyConfig,
     notifications: broadcast::Sender<Value>,
-    /// Upstream calls performed by compiled skills, in execution order.
-    executions: Arc<Mutex<Vec<SkillExecution>>>,
+    /// Upstream calls performed by compiled skills, most recent last, capped
+    /// at a ring of [`DEFAULT_MAX_EXECUTION_LOG`] entries.
+    executions: Arc<Mutex<VecDeque<SkillExecution>>>,
     /// Fast-path cache: wasm BLAKE3 hex → the compiled
     /// `(SkillRuntime, CompiledSkill)` pair. Keeping the pair together pins
     /// one engine per artifact, so a cached skill can never be executed on a
@@ -129,10 +148,11 @@ impl Proxy {
         config: ProxyConfig,
     ) -> Result<Self, ProxyError> {
         for name in upstreams.keys() {
-            // `skillc` yields `skillc__tool`, and any `skillc__…` name strips
-            // straight to the virtual fast path — both would shadow (or be
-            // shadowed by) promoted skills, so neither may be registered.
-            if name == "skillc" || name.starts_with(SKILL_TOOL_PREFIX) {
+            // Any `skillc…` name (any case) would put its `server__tool`-named
+            // tools inside or next to the virtual `skillc__*` namespace, and
+            // any `__` inside the name breaks the `server__tool` split that
+            // routes calls back to it. Neither may be registered.
+            if name.to_ascii_lowercase().starts_with("skillc") || name.contains("__") {
                 return Err(ProxyError::ReservedServerName(name.clone()));
             }
         }
@@ -144,7 +164,7 @@ impl Proxy {
             session: Mutex::new(None),
             config,
             notifications,
-            executions: Arc::new(Mutex::new(Vec::new())),
+            executions: Arc::new(Mutex::new(VecDeque::new())),
             compiled: Mutex::new(HashMap::new()),
         })
     }
@@ -160,9 +180,10 @@ impl Proxy {
         self.notifications.subscribe()
     }
 
-    /// The upstream calls performed by compiled skills so far, in order.
+    /// The upstream calls performed by compiled skills so far, in order
+    /// (at most the most recent [`DEFAULT_MAX_EXECUTION_LOG`] calls).
     pub fn skill_executions(&self) -> Vec<SkillExecution> {
-        self.executions.lock().expect("execution log").clone()
+        self.executions.lock().expect("execution log").iter().cloned().collect()
     }
 
     /// Number of compiled skills currently held in the fast-path cache.
@@ -281,7 +302,7 @@ impl Proxy {
         let Some(upstream) = self.upstreams.get(server) else {
             return Err(ProxyError::UnknownTool(format!("{server}__{tool}")));
         };
-        self.commit_session_if_idle().ok(); // a failed background promotion must not fail the call
+        self.commit_session_if_idle().await.ok(); // a failed background promotion must not fail the call
         let result = upstream.call_tool(tool.to_owned(), arguments.clone()).await;
         let success = result.is_ok();
         {
@@ -291,13 +312,18 @@ impl Proxy {
                 steps: Vec::new(),
             });
             session.last_activity = tokio::time::Instant::now();
-            session.steps.push(ToolCall {
-                server: server.to_owned(),
-                tool: tool.to_owned(),
-                arguments,
-                output: result.as_ref().unwrap_or(&Value::Null).clone(),
-                success,
-            });
+            // Memory cap: a client that never idles and never commits could
+            // otherwise grow the session without bound. Once the cap is hit,
+            // further steps are not recorded; the session still serves calls.
+            if session.steps.len() < self.config.max_session_steps {
+                session.steps.push(ToolCall {
+                    server: server.to_owned(),
+                    tool: tool.to_owned(),
+                    arguments,
+                    output: result.as_ref().unwrap_or(&Value::Null).clone(),
+                    success,
+                });
+            }
         }
         result.map_err(|error| ProxyError::Upstream { server: server.to_owned(), error })
     }
@@ -317,24 +343,36 @@ impl Proxy {
         let record = self.store.load_skill(&hash).map_err(ProxyError::Store)?;
         let params = extract_params(&record.function, &arguments)?;
         // Fast-path cache keyed by the wasm digest: a warm call skips
-        // Cranelift entirely. Compilation happens under the lock so a
-        // concurrent first call cannot compile the same module twice.
-        let pair = {
-            let mut cache = self.compiled.lock().expect("compiled-skill cache");
-            match cache.get(&record.wasm_hash) {
-                Some(pair) => Arc::clone(pair),
-                None => {
+        // Cranelift entirely. Compilation runs on the blocking pool so the
+        // async serve thread is never stalled by Cranelift; a concurrent
+        // first call that raced us wins via `insert_compiled`.
+        let cached = {
+            let cache = self.compiled.lock().expect("compiled-skill cache");
+            cache.get(&record.wasm_hash).map(Arc::clone)
+        };
+        let pair = match cached {
+            Some(pair) => pair,
+            None => {
+                let compiled = tokio::task::spawn_blocking(move || {
                     let mut runtime = SkillRuntime::new().map_err(ProxyError::Runtime)?;
-                    // The capability allowlist comes strictly from the persisted record.
+                    // The capability allowlist comes strictly from the
+                    // persisted record.
                     for (server, tool) in &record.allowed_tools {
                         runtime = runtime.allow_tool(server.clone(), tool.clone());
                     }
                     let skill =
                         runtime.compile(&record.wasm_bytes).map_err(ProxyError::Runtime)?;
-                    let pair = Arc::new((runtime, skill));
-                    cache.insert(record.wasm_hash.clone(), Arc::clone(&pair));
-                    pair
-                }
+                    Ok::<_, ProxyError>(Arc::new((runtime, skill)))
+                })
+                .await
+                .map_err(|error| ProxyError::Internal(error.to_string()))??;
+                let mut cache = self.compiled.lock().expect("compiled-skill cache");
+                insert_compiled(
+                    &mut cache,
+                    record.wasm_hash,
+                    Arc::clone(&compiled),
+                    DEFAULT_MAX_COMPILED_CACHE,
+                )
             }
         };
         let upstreams = self.upstreams.clone();
@@ -370,7 +408,7 @@ impl Proxy {
     /// Returns the promoted skill's structural hash when this commit pushed
     /// a cluster over the promotion threshold (and emits
     /// `notifications/tools/list_changed`).
-    pub fn commit_session(&self) -> Result<Option<String>, ProxyError> {
+    pub async fn commit_session(&self) -> Result<Option<String>, ProxyError> {
         let trace = {
             let mut session = self.session.lock().expect("session");
             let Some(session) = session.take() else {
@@ -382,12 +420,12 @@ impl Proxy {
             // The trigger is the arguments of the trajectory's first step.
             Trace { trigger: session.steps[0].arguments.clone(), steps: session.steps }
         };
-        self.promote(trace)
+        self.promote(trace).await
     }
 
     /// The idle trigger: commit the active session once it has been quiet
     /// for `idle_after`.
-    pub fn commit_session_if_idle(&self) -> Result<Option<String>, ProxyError> {
+    pub async fn commit_session_if_idle(&self) -> Result<Option<String>, ProxyError> {
         let Some(idle_after) = self.config.idle_after else {
             return Ok(None);
         };
@@ -396,26 +434,63 @@ impl Proxy {
             session.as_ref().is_none_or(|s| s.last_activity.elapsed() >= idle_after)
         };
         if idle {
-            self.commit_session()
+            self.commit_session().await
         } else {
             Ok(None)
         }
     }
 
-    fn promote(&self, trace: Trace) -> Result<Option<String>, ProxyError> {
-        let observed = self.miner.lock().expect("miner").observe(&trace).map_err(ProxyError::Miner)?;
+    async fn promote(&self, trace: Trace) -> Result<Option<String>, ProxyError> {
+        let observed =
+            self.miner.lock().expect("miner").observe(&trace).map_err(ProxyError::Miner)?;
         let Some(candidate) = observed else {
             return Ok(None);
         };
-        let verified = skillc_verify::verify(&candidate, &VerifyConfig::default())
-            .map_err(ProxyError::Verify)?;
+        // Verification compiles the candidate with Cranelift: CPU-bound work
+        // that must not stall the async serve thread.
+        let (verified, traces) = tokio::task::spawn_blocking(move || {
+            let verified =
+                skillc_verify::verify(&candidate, &VerifyConfig::default()).map_err(ProxyError::Verify)?;
+            Ok((verified, candidate.traces))
+        })
+        .await
+        .map_err(|error| ProxyError::Internal(error.to_string()))??;
         self.store.promote_skill(&verified, None).map_err(ProxyError::Store)?;
         let hash = verified.structural_hash.to_hex().to_string();
-        for trace in &candidate.traces {
+        for trace in &traces {
             self.store.append_trace(&hash, trace).map_err(ProxyError::Store)?;
         }
         let _ = self.notifications.send(rpc::tools_list_changed());
         Ok(Some(hash))
+    }
+}
+
+/// Insert into the fast-path cache, bounding its size and returning the
+/// entry to execute: an already-cached digest always wins over a concurrent
+/// just-compiled duplicate.
+fn insert_compiled<T>(
+    cache: &mut HashMap<String, Arc<T>>,
+    wasm_hash: String,
+    pair: Arc<T>,
+    max_entries: usize,
+) -> Arc<T> {
+    if let Some(existing) = cache.get(&wasm_hash) {
+        return Arc::clone(existing);
+    }
+    if cache.len() >= max_entries {
+        // shortcut: wholesale eviction instead of LRU; upgrade if churn
+        // between more hot skills than the cap ever matters.
+        cache.clear();
+    }
+    cache.insert(wasm_hash, Arc::clone(&pair));
+    pair
+}
+
+/// Push onto a capped ring, dropping the oldest entries beyond `cap`.
+fn push_capped<T>(ring: &mut VecDeque<T>, value: T, cap: usize) {
+    ring.push_back(value);
+    while ring.len() > cap {
+        ring.pop_front();
     }
 }
 
@@ -443,7 +518,12 @@ fn mcp_call_result(output: Value) -> Value {
 fn virtual_tool_name(summary: &SkillSummary) -> String {
     match &summary.name {
         Some(name) => format!("{SKILL_TOOL_PREFIX}{name}"),
-        None => format!("{SKILL_TOOL_PREFIX}{}", &summary.structural_hash[..12]),
+        None => {
+            // `get` (not byte slicing): a short or corrupt key from a
+            // hand-edited store must not panic the serve loop.
+            let short = summary.structural_hash.get(..12).unwrap_or(&summary.structural_hash);
+            format!("{SKILL_TOOL_PREFIX}{short}")
+        }
     }
 }
 
@@ -514,7 +594,7 @@ fn extract_params(function: &Function, arguments: &Value) -> Result<Vec<Value>, 
 /// the blocking pool; never blocks a Tokio worker thread).
 struct BridgeExecutor {
     upstreams: HashMap<String, Arc<dyn UpstreamServer>>,
-    executions: Arc<Mutex<Vec<SkillExecution>>>,
+    executions: Arc<Mutex<VecDeque<SkillExecution>>>,
     handle: tokio::runtime::Handle,
 }
 
@@ -532,11 +612,12 @@ impl ToolExecutor for BridgeExecutor {
             .handle
             .block_on(upstream.call_tool(tool.to_owned(), arguments.clone()))
             .map_err(|error| ToolError::Failed(format!("{server}/{tool}: {error}")))?;
-        self.executions.lock().expect("execution log").push(SkillExecution {
-            server: server.to_owned(),
-            tool: tool.to_owned(),
-            arguments,
-        });
+        let mut log = self.executions.lock().expect("execution log");
+        push_capped(
+            &mut log,
+            SkillExecution { server: server.to_owned(), tool: tool.to_owned(), arguments },
+            DEFAULT_MAX_EXECUTION_LOG,
+        );
         Ok(output)
     }
 }
@@ -583,5 +664,130 @@ mod tests {
         assert_eq!(virtual_tool_name(&named), "skillc__triage");
         let unnamed = SkillSummary { name: None, ..named };
         assert_eq!(virtual_tool_name(&unnamed), "skillc__abababababab");
+    }
+}
+
+#[cfg(test)]
+mod bounds_tests {
+    use super::*;
+    use crate::upstream::{UpstreamFuture, UpstreamTool};
+    use std::collections::VecDeque as Ring;
+
+    struct OkUpstream;
+    impl UpstreamServer for OkUpstream {
+        fn list_tools(&self) -> UpstreamFuture<'_, Result<Vec<UpstreamTool>, UpstreamError>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+        fn call_tool(
+            &self,
+            _tool: String,
+            _arguments: Value,
+        ) -> UpstreamFuture<'_, Result<Value, UpstreamError>> {
+            Box::pin(async { Ok(serde_json::json!({ "ok": true })) })
+        }
+    }
+
+    fn proxy_with(max_session_steps: usize) -> Proxy {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = Arc::new(SkillStore::open(dir.path().join("s.redb")).expect("store"));
+        let mut upstreams = HashMap::new();
+        upstreams.insert("srv".to_owned(), Arc::new(OkUpstream) as Arc<dyn UpstreamServer>);
+        let proxy = Proxy::new(
+            store,
+            upstreams,
+            ProxyConfig { max_session_steps, ..ProxyConfig::default() },
+        )
+        .expect("proxy");
+        // Keep the tempdir alive for the store's lifetime: leak it in tests.
+        std::mem::forget(dir);
+        proxy
+    }
+
+    /// M-1 regression: session steps stop being recorded at the cap instead
+    /// of growing without bound; the proxy keeps serving calls either way.
+    #[tokio::test]
+    async fn session_steps_are_capped() {
+        let proxy = proxy_with(2);
+        for index in 0..4 {
+            proxy
+                .call_upstream("srv", "t", serde_json::json!({ "i": index }))
+                .await
+                .expect("call succeeds");
+        }
+        let session = proxy.session.lock().expect("session");
+        let session = session.as_ref().expect("session exists");
+        assert_eq!(session.steps.len(), 2, "steps stop at max_session_steps");
+        assert_eq!(session.steps[0].arguments, serde_json::json!({ "i": 0 }));
+        assert_eq!(session.steps[1].arguments, serde_json::json!({ "i": 1 }));
+    }
+
+    /// M-1 regression: the execution log is a bounded ring, not a Vec that
+    /// grows for the process lifetime.
+    #[test]
+    fn execution_ring_drops_the_oldest() {
+        let mut ring: Ring<u32> = Ring::new();
+        for value in 0..10u32 {
+            push_capped(&mut ring, value, 4);
+        }
+        assert_eq!(ring.iter().copied().collect::<Vec<_>>(), vec![6, 7, 8, 9]);
+        push_capped(&mut ring, 10, 4);
+        assert_eq!(ring.iter().copied().collect::<Vec<_>>(), vec![7, 8, 9, 10]);
+    }
+
+    /// M-1 regression: the compiled-skill cache is bounded; a concurrent
+    /// duplicate compile never displaces the already-cached entry.
+    #[test]
+    fn compiled_cache_is_bounded_and_race_safe() {
+        let mut cache: HashMap<String, Arc<u32>> = HashMap::new();
+        for index in 0..10u32 {
+            insert_compiled(&mut cache, format!("h{index}"), Arc::new(index), 8);
+        }
+        assert_eq!(cache.len(), 2, "the cache never exceeds the cap (cleared when full)");
+        assert!(cache.contains_key("h9"), "the most recent entry survives");
+        assert!(cache.contains_key("h8"));
+        assert!(!cache.contains_key("h0"), "older entries were evicted");
+        // Racing a duplicate insert keeps the existing entry.
+        let winner = insert_compiled(&mut cache, "h9".to_owned(), Arc::new(999), 8);
+        assert_eq!(*winner, 9, "the cached entry wins over a duplicate compile");
+    }
+
+    /// L-5 regression: a short or corrupt structural hash must not panic
+    /// the slice in `virtual_tool_name`.
+    #[test]
+    fn short_structural_hash_does_not_panic() {
+        let summary = SkillSummary {
+            structural_hash: "abc".to_owned(),
+            name: None,
+            allowed_tools: Default::default(),
+            verified_runs: 1,
+            hit_count: 0,
+            deopt_count: 0,
+            last_used_unix: None,
+        };
+        assert_eq!(virtual_tool_name(&summary), "skillc__abc");
+        let empty = SkillSummary { structural_hash: String::new(), ..summary };
+        assert_eq!(virtual_tool_name(&empty), "skillc__");
+    }
+
+    /// L-6 regression: any `skillc…` name (any case) or any name containing
+    /// `__` is rejected at construction; a clean name is accepted.
+    #[test]
+    fn reserved_or_ambiguous_upstream_names_are_rejected() {
+        for name in ["SKILLC", "skillc", "SkillC", "skillc__x", "skillc_ext", "we__ird"] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let store = Arc::new(SkillStore::open(dir.path().join("s.redb")).expect("store"));
+            let mut upstreams: HashMap<String, Arc<dyn UpstreamServer>> = HashMap::new();
+            upstreams.insert(name.to_owned(), Arc::new(OkUpstream));
+            let error = Proxy::new(store, upstreams, ProxyConfig::default())
+                .err()
+                .unwrap_or_else(|| panic!("'{name}' must be rejected"));
+            assert!(
+                matches!(error, ProxyError::ReservedServerName(ref rejected) if rejected == name),
+                "'{name}' rejected as reserved, got: {error}"
+            );
+        }
+        // A clean name is still accepted.
+        let proxy = proxy_with(DEFAULT_MAX_SESSION_STEPS);
+        assert_eq!(proxy.upstreams.len(), 1);
     }
 }
