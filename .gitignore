@@ -1,2 +1,29 @@
-/target
-/.skillc/
+# Rust build artifacts and backups
+/target/
+**/*.rs.bk
+*.pdb
+
+# skillc artifacts and local state
+*.redb
+*.wasm
+*.wat
+.skillc/
+
+# Secrets and credentials
+.env
+.env.*
+*.pem
+*.key
+
+# OS, editor, and local agent state
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+.agent/
+.pi/
+.cursor/
+.claude/
+*.swp
+*.log

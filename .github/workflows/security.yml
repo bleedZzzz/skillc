@@ -1,0 +1,37 @@
+name: Security
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  schedule:
+    - cron: '0 6 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: RustSec advisory audit
+        uses: rustsec/audit-check@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Cargo deny check
+        uses: EmbarkStudios/cargo-deny-action@v2
+      - name: Verify forbid(unsafe_code) and zero unsafe usage
+        run: |
+          set -euo pipefail
+          for f in crates/*/src/lib.rs crates/*/src/main.rs; do
+            if ! grep -q '^#!\[forbid(unsafe_code)\]' "$f"; then
+              echo "ERROR: $f is missing #![forbid(unsafe_code)]"
+              exit 1
+            fi
+          done
+          if git grep -n '\bunsafe\b' crates/; then
+            echo "ERROR: unexpected unsafe keyword found in crates/"
+            exit 1
+          fi

@@ -2,6 +2,7 @@
 name = "skillc-store"
 version = "0.1.0"
 edition = "2021"
+license.workspace = true
 description = "Embedded redb persistence for promoted skills and recorded traces"
 
 [dependencies]

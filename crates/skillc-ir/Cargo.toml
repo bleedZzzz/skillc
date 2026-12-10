@@ -2,6 +2,7 @@
 name = "skillc-ir"
 version = "0.1.0"
 edition = "2021"
+license.workspace = true
 description = "Typed SSA workflow IR for skillc, the trace-JIT compiler from MCP agent trajectories to WebAssembly"
 
 [dependencies]

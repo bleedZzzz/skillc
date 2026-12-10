@@ -2,6 +2,7 @@
 name = "skillc-runtime"
 version = "0.1.0"
 edition = "2021"
+license.workspace = true
 description = "Fuel-metered wasmtime sandbox executing compiled skills with capability allowlists and clean deoptimization"
 
 [dependencies]

@@ -1,3 +1,6 @@
 [workspace]
 resolver = "2"
 members = ["crates/skillc-ir", "crates/skillc-miner", "crates/skillc-codegen", "crates/skillc-runtime", "crates/skillc-verify", "crates/skillc-store", "crates/skillc-proxy", "crates/skillc-cli"]
+
+[workspace.package]
+license = "MIT"

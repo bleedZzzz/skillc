@@ -2,6 +2,7 @@
 name = "skillc-miner"
 version = "0.1.0"
 edition = "2021"
+license.workspace = true
 description = "Trace normalizer, dataflow extractor and hot-path miner for skillc"
 
 [dependencies]

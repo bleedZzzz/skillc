@@ -2,6 +2,7 @@
 name = "skillc-proxy"
 version = "0.1.0"
 edition = "2021"
+license.workspace = true
 description = "Bidirectional MCP JSON-RPC stdio proxy: passive wiretapping, hot-path auto-promotion and virtual compiled-skill tools for skillc"
 
 [dependencies]
