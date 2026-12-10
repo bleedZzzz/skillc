@@ -1,8 +1,10 @@
 # skillc
 
 [![CI](https://github.com/bleedZzzz/skillc/actions/workflows/ci.yml/badge.svg)](https://github.com/bleedZzzz/skillc/actions/workflows/ci.yml)
+[![MIT License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![forbid(unsafe_code)](https://img.shields.io/badge/%23!%5Bforbid%28unsafe_code%29%5D-enforced-blueviolet)](crates)
 
-![skillc demo](docs/demo.gif)
+**Pure-Rust trace-JIT compiler: MCP tool trajectories in, sandboxed WebAssembly skills out.**
 
 **skillc** is a trace-JIT compiler for MCP (Model Context Protocol) agent tool
 trajectories. It sits between an MCP client and real MCP servers, wiretaps
@@ -13,6 +15,8 @@ tool round-trip. Every skill is verified by exact replay against all recorded
 traces before promotion, persisted with fail-closed BLAKE3 integrity checks,
 and deoptimized cleanly (never crashing, never emitting a wire error) the
 moment the upstream's output schema drifts.
+
+<p align="center"><img src="docs/demo.gif" alt="skillc live JIT compilation and guard deoptimization demo" width="840" /></p>
 
 ## 30-second quickstart
 

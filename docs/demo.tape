@@ -4,12 +4,16 @@
 Output docs/demo.gif
 
 Set Shell bash
-Set FontSize 15
-Set Width 1200
-Set Height 840
-Set Padding 40
-Set Theme "Dracula"
-Set TypingSpeed 45ms
+Set Theme "TokyoNight"
+Set WindowBar Colorful
+Set BorderRadius 12
+Set Margin 20
+Set MarginFill "#1a1b26"
+Set Width 980
+Set Height 760
+Set FontSize 14
+Set Padding 28
+Set TypingSpeed 40ms
 Set WaitTimeout 120s
 
 # hide build and PATH setup so viewers only see the clean demo command

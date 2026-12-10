@@ -23,6 +23,42 @@ type Scripts = Arc<Mutex<HashMap<String, VecDeque<Value>>>>;
 /// Shared log of every upstream call: `(server, tool, arguments)`.
 type CallLog = Arc<Mutex<Vec<(String, String, Value)>>>;
 
+/// ANSI SGR codes used by the demo report.
+const CYAN: &str = "1;96";
+const GREEN: &str = "1;92";
+const AMBER: &str = "1;93";
+const WHITE: &str = "1;97";
+const DIM: &str = "2";
+
+/// Wrap `text` in an ANSI SGR sequence for `code`, unless `NO_COLOR` is set
+/// to a non-empty value (the no-color convention).
+fn paint(code: &str, text: impl std::fmt::Display) -> String {
+    if std::env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty()) {
+        text.to_string()
+    } else {
+        format!("\x1b[{code}m{text}\x1b[0m")
+    }
+}
+
+/// Remove the SGR sequences `paint` emits, so test assertions see plain text.
+/// shortcut: only strips ESC [ … m, which is all `paint` emits.
+fn strip_ansi(text: &str) -> String {
+    let mut plain = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            for code in chars.by_ref() {
+                if code == 'm' {
+                    break;
+                }
+            }
+        } else {
+            plain.push(c);
+        }
+    }
+    plain
+}
+
 fn pop_script(scripts: &Scripts, key: &str) -> Option<Value> {
     scripts
         .lock()
@@ -273,7 +309,13 @@ pub async fn run() -> Result<String, String> {
                 .map_err(|error| error.to_string())?;
             chain.push(name);
         }
-        out.push_str(&format!("Run {run} — wiretapped: {}\n", chain.join(" -> ")));
+        out.push_str(&format!(
+            "{}\n",
+            paint(
+                CYAN,
+                &format!("Run {run} — wiretapped: {}", chain.join(" -> "))
+            )
+        ));
         match proxy
             .commit_session()
             .await
@@ -282,24 +324,43 @@ pub async fn run() -> Result<String, String> {
             Some(hash) => {
                 let record = store.load_skill(&hash).map_err(|error| error.to_string())?;
                 out.push_str(&format!(
-                    "  LIVE JIT PROMOTION on run {run}:\n  \
-                     structural hash : {hash}\n  \
-                     wasm hash       : {} (blake3)\n  \
-                     wasm size       : {} bytes\n  \
-                     capability allowlist (minimal, derived from the IR):\n",
-                    record.wasm_hash,
-                    record.wasm_bytes.len(),
+                    "  {}\n",
+                    paint(GREEN, &format!("LIVE JIT PROMOTION on run {run}:"))
                 ));
+                out.push_str(&format!(
+                    "  {} {}\n",
+                    paint(DIM, "structural hash :"),
+                    paint(WHITE, &hash)
+                ));
+                out.push_str(&format!(
+                    "  {} {} (blake3)\n",
+                    paint(DIM, "wasm hash       :"),
+                    paint(WHITE, &record.wasm_hash)
+                ));
+                out.push_str(&format!(
+                    "  {} {}\n",
+                    paint(DIM, "wasm size       :"),
+                    paint(WHITE, format!("{} bytes", record.wasm_bytes.len()))
+                ));
+                out.push_str("  capability allowlist (minimal, derived from the IR):\n");
                 for (server, tool) in &record.allowed_tools {
                     out.push_str(&format!("    {server}/{tool}\n"));
                 }
-                out.push_str(&format!("  verified runs   : {}\n", record.verified_runs));
+                out.push_str(&format!(
+                    "  {} {}\n",
+                    paint(DIM, "verified runs   :"),
+                    paint(WHITE, record.verified_runs)
+                ));
                 let skills = store.list_skills().map_err(|error| error.to_string())?;
                 let summary = skills
                     .iter()
                     .find(|skill| skill.structural_hash == hash)
                     .ok_or("the just-promoted skill is missing from the store")?;
-                out.push_str(&format!("  advertised tool : {}\n", virtual_name(summary)));
+                out.push_str(&format!(
+                    "  {} {}\n",
+                    paint(DIM, "advertised tool :"),
+                    paint(WHITE, virtual_name(summary))
+                ));
                 promoted = Some(hash);
             }
             None => out.push_str(&format!(
@@ -319,7 +380,11 @@ pub async fn run() -> Result<String, String> {
     // Run 4: the virtual tool through the proxy's cached fast path, then a
     // cold vs warm wasmtime measurement of the very same compiled artifact.
     out.push_str(&format!(
-        "\nRun 4 — cold vs warm wasmtime timing benchmark of {tool_name} (isolated mock counters):\n"
+        "\n{}\n",
+        paint(
+            CYAN,
+            &format!("Run 4 — cold vs warm wasmtime timing benchmark of {tool_name} (isolated mock counters):")
+        )
     ));
     let params = skill_params();
     let proxy_result = proxy
@@ -370,15 +435,25 @@ pub async fn run() -> Result<String, String> {
     let cold_total = compile + cold;
     let ratio = cold_total.as_nanos().max(1) as f64 / warm.as_nanos().max(1) as f64;
     out.push_str(&format!(
-        "  cold  (engine + Cranelift compile + execute): {:>9}   fuel {cold_fuel}\n",
-        fmt_latency(cold_total),
+        "  {} {}   {} {}\n",
+        paint(DIM, "cold  (engine + Cranelift compile + execute):"),
+        paint(WHITE, format!("{:>9}", fmt_latency(cold_total))),
+        paint(DIM, "fuel"),
+        paint(WHITE, cold_fuel),
     ));
     out.push_str(&format!(
-        "  warm  (cached CompiledSkill, execute only)  : {:>9}   fuel {warm_fuel}\n",
-        fmt_latency(warm),
+        "  {} {}   {} {}\n",
+        paint(DIM, "warm  (cached CompiledSkill, execute only)  :"),
+        paint(WHITE, format!("{:>9}", fmt_latency(warm))),
+        paint(DIM, "fuel"),
+        paint(WHITE, warm_fuel),
     ));
     out.push_str(&format!(
-        "  the warm path is {ratio:.1}x faster than the cold path\n"
+        "  {}\n",
+        paint(
+            GREEN,
+            &format!("the warm path is {ratio:.1}x faster than the cold path")
+        )
     ));
     out.push_str("  real tool calls executed (warm timing run, isolated counters):\n");
     for (index, (server, tool, arguments)) in warm_executor.calls.iter().enumerate() {
@@ -390,7 +465,13 @@ pub async fn run() -> Result<String, String> {
     ));
 
     // Run 5: schema drift — the upstream now returns a string `issue_id`.
-    out.push_str("\nRun 5 — schema drift (upstream now returns a string issue_id):\n");
+    out.push_str(&format!(
+        "\n{}\n",
+        paint(
+            AMBER,
+            "Run 5 — schema drift (upstream now returns a string issue_id):"
+        )
+    ));
     let (postgres_before, slack_before) =
         (calls_to(&log, "postgres-mcp"), calls_to(&log, "slack-mcp"));
     let drift = match proxy.call_tool(&tool_name, skill_args()).await {
@@ -398,22 +479,61 @@ pub async fn run() -> Result<String, String> {
         Err(other) => return Err(format!("expected a clean deopt, got: {other}")),
         Ok(value) => return Err(format!("expected a clean deopt, got success: {value}")),
     };
-    out.push_str("  guard deopt (clean, structured — no crash, no RPC error):\n");
+    out.push_str(&format!(
+        "  {}\n",
+        paint(AMBER, "guard deopt (clean, structured — no crash, no RPC error):")
+    ));
     out.push_str(&format!("    skill deoptimized: {drift}\n"));
     let postgres_during = calls_to(&log, "postgres-mcp") - postgres_before;
     let slack_during = calls_to(&log, "slack-mcp") - slack_before;
     out.push_str(&format!(
-        "  upstream calls during run 5: github-mcp 1, postgres-mcp {postgres_during}, slack-mcp {slack_during}\n"
+        "  {} github-mcp {}, postgres-mcp {}, slack-mcp {}\n",
+        paint(DIM, "upstream calls during run 5:"),
+        paint(WHITE, 1),
+        paint(WHITE, postgres_during),
+        paint(WHITE, slack_during),
     ));
     out.push_str("  -> steps 1-2 never ran: the guard fired right after step 0\n");
 
     let record = store.load_skill(&hash).map_err(|error| error.to_string())?;
     out.push_str(&format!(
-        "\ndone — promoted skills: 1 | fast-path hits: {} | clean deopts: {} | proxy cache: {} compiled skill(s), {} bytes\n",
-        record.hit_count,
-        record.deopt_count,
-        proxy.compiled_cache_len(),
-        record.wasm_bytes.len(),
+        "\n{} {}\n",
+        paint(CYAN, "done —"),
+        paint(
+            GREEN,
+            &format!(
+                "promoted skills: 1 | fast-path hits: {} | clean deopts: {} | proxy cache: {} compiled skill(s), {} bytes",
+                record.hit_count,
+                record.deopt_count,
+                proxy.compiled_cache_len(),
+                record.wasm_bytes.len(),
+            )
+        )
     ));
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The colored report strips back to the exact plain text the CI
+    /// integration test asserts on.
+    #[test]
+    fn colored_report_strips_to_plain_text() {
+        let report = strip_ansi(&paint(CYAN, "Run 5 — schema drift"));
+        assert_eq!(report, "Run 5 — schema drift");
+        assert_eq!(strip_ansi("\x1b[1;92mhi\x1b[0m\n"), "hi\n");
+        assert_eq!(strip_ansi("plain"), "plain");
+    }
+
+    /// `NO_COLOR` (non-empty) suppresses escape codes entirely.
+    #[test]
+    fn no_color_disables_paint() {
+        // SAFETY: single-threaded test touching its own env var.
+        std::env::set_var("NO_COLOR", "1");
+        assert_eq!(paint(CYAN, "plain"), "plain");
+        std::env::remove_var("NO_COLOR");
+        assert_eq!(paint(CYAN, "x"), "\x1b[1;96mx\x1b[0m");
+    }
 }
