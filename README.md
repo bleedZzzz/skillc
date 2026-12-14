@@ -11,7 +11,9 @@
   <a href="https://github.com/bleedZzzz/skillc/releases/tag/v0.1.0"><img src="https://img.shields.io/github/v/release/bleedZzzz/skillc?style=flat-square&label=release&labelColor=1a1b26&color=7aa2f7" alt="Release v0.1.0" /></a>
   <img src="https://img.shields.io/badge/unsafe-forbidden-10b981?style=flat-square&labelColor=1a1b26" alt="unsafe forbidden" />
   <img src="https://img.shields.io/badge/sandbox-wasmtime-6366f1?style=flat-square&labelColor=1a1b26" alt="wasmtime sandbox" />
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-3b82f6?style=flat-square&labelColor=1a1b26" alt="MIT license" /></a>
+  <a href="LICENSE"><img 
+src="https://m8ven.ai/badge/mcp/bleedzzzz-skillc-u6y2xk?v=d9c34c5324fa52ff8231c2e6d62bef60)](https://m8ven.ai/mcp/bleedzzzz-skillc-u6y2xk?s=readme" /></a>
+src="https://img.shields.io/badge/license-MIT-3b82f6?style=flat-square&labelColor=1a1b26" alt="MIT license" /></a>
 </p>
 
 <p align="center">
